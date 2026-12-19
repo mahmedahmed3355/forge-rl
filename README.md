@@ -46,8 +46,39 @@ forge report --open                # the report of the latest run
 
 Requirements: Linux, Python 3.10+, Docker, and an NVIDIA GPU for the model stages (baseline, warm-up,
 training, evaluation). `forge validate` only needs Docker. GPU options: Google Cloud / AWS
-([docs/cloud.md](docs/cloud.md), with a one-command VM script for Google Cloud) or a free Kaggle GPU with
-the containers on your own machine ([docs/kaggle.md](docs/kaggle.md)).
+([docs/cloud.md](docs/cloud.md), with a one-command VM script for Google Cloud), or any GPU machine that can
+reach a Docker host (`sandbox.docker_host`).
+
+## What you bring, what you get
+
+An agent here is **a model** (the weights that learn) **inside a scaffold** (instructions, tools, turn
+budget). You bring:
+
+| You bring | How | Required? |
+|---|---|---|
+| **Tasks** in Harbor format, split into `tasks/train` and `tasks/test` | folders | yes, and the only thing nobody can make for you |
+| **A model with open weights**: a Hugging Face id (`Qwen/Qwen3-4B`) or a local folder with full weights (e.g. your own fine-tune) | `model.name` | no: `auto` picks a Qwen3 size for your GPU |
+| **A LoRA adapter** you already trained, to continue from it | `model.adapter` (folder or HF repo id) | no |
+| **Your scaffold**: your agent's prompt, tools and turn budget | `agent.type: module:Class` ([docs/agents.md](docs/agents.md)) | no: the built-in terminal agent is used |
+| **A teacher model** behind any OpenAI-compatible API, for warm-up demonstrations | `warmup.teacher` | no |
+
+And you get:
+
+* a **LoRA adapter** trained on your tasks (LoRA is the default; `train.lora.enabled: false` trains all
+  weights if your GPU can hold them), and with `forge export` the **merged model**, optionally pushed to
+  Hugging Face;
+* the **report**: before/after on held-out tasks, learning curve, what it learned, reward-hacking checks;
+* every attempt in the **trajectory store**, exportable for SFT / DPO.
+
+Notes:
+
+* With `model.adapter`, the adapter is merged into the base weights once per run; the baseline measures
+  *your* model (base + adapter), and training continues from there. With `model.name: auto` the base model
+  is read from the adapter's `adapter_config.json`.
+* **API-only models** (GPT, Claude, Gemini) have no weights to train. They can be a warm-up teacher
+  (mind the provider's terms on training other models with their outputs) or be measured with
+  `forge eval --endpoint`.
+* Check a model before renting a GPU: `forge check-model <model>` (chat template, tools, tool-call parsing).
 
 ## Your tasks
 

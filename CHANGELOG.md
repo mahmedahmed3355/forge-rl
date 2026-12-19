@@ -17,8 +17,12 @@
 * `forge check-model`: chat template, tools rendering, system role, TRL parsing, tool-call round trip,
   multi-turn prefix, assistant-only loss and context window, from the tokenizer alone.
 * `forge doctor` checks the configured agent, tools and reward shaping.
+* `model.adapter`: start a run (and `forge eval`) from an existing LoRA adapter, merged once per run;
+  `model.name: auto` takes the adapter's base model. Reports show base model + adapter.
+* README section "What you bring, what you get".
 
 ### Changed
+* GitHub Actions bumped: checkout v7, setup-python v7, upload-artifact v7, download-artifact v8.
 * `agent.tools` defaults to the agent's own `default_tools`.
 * The `vllm` extra now installs `trl[vllm]`, which pins the vLLM versions TRL's GRPO trainer supports.
 * Stored trajectories record which agent and tools produced them.

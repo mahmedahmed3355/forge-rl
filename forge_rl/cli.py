@@ -230,7 +230,8 @@ def eval_cmd(project: str = ProjectOpt, overrides: Optional[list[str]] = SetOpt,
             _fail("--endpoint needs --endpoint-model")
         policy = make_endpoint_policy(cfg, endpoint, endpoint_model, api_key_env)
     else:
-        policy = make_local_policy(cfg, model or resolve_auto_model(cfg), adapter, backend=cfg.eval.backend)
+        policy = make_local_policy(cfg, model or resolve_auto_model(cfg),
+                                   adapter or (None if model else cfg.model.adapter), backend=cfg.eval.backend)
     out = cfg.cache_dir / "evals"
     try:
         summary = evaluate(cfg, tasks, policy, label=label, out_dir=out, attempts=attempts,

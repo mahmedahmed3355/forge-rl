@@ -70,7 +70,7 @@ class Run:
         (run.dir / "config.yaml").write_text(yaml.safe_dump(_config_for_run(cfg), sort_keys=False),
                                              encoding="utf-8")
         run.state = {"name": name, "created_at": time.time(), "model": model, "policy_base": model,
-                     "stages": {}, "gpus": detect_gpus()}
+                     "base_model": model, "start_adapter": cfg.model.adapter, "stages": {}, "gpus": detect_gpus()}
         run.save()
         return run
 
@@ -150,6 +150,7 @@ class Context:
     images: ImageCache | None = None
     sandbox_factory: SandboxFactory | None = None
     policy_factory: Callable[..., Any] | None = None
+    merger: Callable[..., Any] | None = None          # (base, adapter, out_dir) -> merged dir
     log: Callable[[str], None] = print
     _policy: Any = None
     _store: Any = None
@@ -211,6 +212,40 @@ class Context:
 
 
 # ---------------------------------------------------------------- stages
+def start_model(cfg: ForgeConfig, run: Run, ctx: Context) -> str:
+    """The weights every stage starts from: the base model, or base + model.adapter merged once per run.
+
+    With several GPUs (accelerate), rank 0 merges and the other ranks wait for it.
+    """
+    adapter = run.state.get("start_adapter")
+    out = run.dir / "start-model"
+    marker = out / "FORGE_MERGED"
+    if not adapter or run.state.get("start_merged"):
+        return run.state["model"]
+    if os.environ.get("RANK", "0") == "0" and not marker.is_file():
+        from .config import adapter_base_model
+        base = run.state["model"]
+        trained_on = adapter_base_model(adapter)
+        if trained_on and trained_on.rstrip("/") != base.rstrip("/") and Path(trained_on).name != Path(base).name:
+            ctx.log(f"[forge] warning: the adapter was trained on {trained_on}, the run uses {base}")
+        ctx.log(f"[forge] merging the starting adapter {adapter} into {base} (once per run) ...")
+        ctx.release()
+        if ctx.merger is not None:
+            ctx.merger(base, adapter, out)
+        else:
+            from .train.sft import merge_adapter
+            merge_adapter(base, Path(adapter), out)
+        marker.write_text(adapter, encoding="utf-8")
+    deadline = time.monotonic() + 7200
+    while not marker.is_file():
+        if time.monotonic() > deadline:
+            raise StageError("timed out waiting for rank 0 to merge model.adapter")
+        time.sleep(5)
+    run.state.update(model=str(out), policy_base=str(out), start_merged=True)
+    run.save()
+    return str(out)
+
+
 def stage_validate(cfg: ForgeConfig, run: Run, ctx: Context) -> str:
     def progress(record) -> None:
         mark = {"valid": "ok", "invalid": "INVALID", "unverified": "unverified"}[record.status]
@@ -237,6 +272,7 @@ def stage_validate(cfg: ForgeConfig, run: Run, ctx: Context) -> str:
 
 
 def stage_baseline(cfg: ForgeConfig, run: Run, ctx: Context) -> str:
+    start_model(cfg, run, ctx)
     out = run.dir / "eval"
     if (out / "baseline.json").is_file():
         return "already evaluated"
@@ -248,6 +284,7 @@ def stage_baseline(cfg: ForgeConfig, run: Run, ctx: Context) -> str:
 
 
 def stage_calibrate(cfg: ForgeConfig, run: Run, ctx: Context) -> str:
+    start_model(cfg, run, ctx)
     tasks = run.tasks("train")
     if not cfg.calibration.enabled:
         run.state["calibration"] = {"enabled": False, "selected": [t.id for t in tasks]}
@@ -307,6 +344,7 @@ def _warmup_wanted(cfg: ForgeConfig, run: Run) -> tuple[bool, str]:
 
 
 def stage_warmup(cfg: ForgeConfig, run: Run, ctx: Context) -> str:
+    start_model(cfg, run, ctx)
     from .train.sft import merge_adapter, run_sft, select_examples, to_sft_rows
     wanted, reason = _warmup_wanted(cfg, run)
     if not wanted:
@@ -349,6 +387,7 @@ def stage_warmup(cfg: ForgeConfig, run: Run, ctx: Context) -> str:
 
 
 def stage_train(cfg: ForgeConfig, run: Run, ctx: Context) -> str:
+    start_model(cfg, run, ctx)
     from .train.grpo import train_grpo
     ctx.release()
     final = train_grpo(cfg, run.tasks("train"), run.state["policy_base"], run.dir / "grpo",
@@ -389,6 +428,7 @@ def _final_step(grpo_dir: Path) -> int | None:
 
 
 def stage_evaluate(cfg: ForgeConfig, run: Run, ctx: Context) -> str:
+    start_model(cfg, run, ctx)
     out = run.dir / "eval"
     items = checkpoints_to_evaluate(run.dir / "grpo", cfg.eval.checkpoint_stride)
     if not items:

@@ -33,6 +33,12 @@ DIAG_KEYS = [
 ]
 
 
+
+def _display_model(state: dict[str, Any]) -> str | None:
+    base = state.get("base_model") or state.get("model")
+    adapter = state.get("start_adapter")
+    return f"{base} + adapter {adapter}" if adapter else base
+
 def _read_json(path: Path) -> Any:
     try:
         return json.loads(path.read_text(encoding="utf-8"))
@@ -193,7 +199,9 @@ def collect(run_dir: Path) -> dict[str, Any]:
     gpus = max(1, len(state.get("gpus") or []))
     train_categories = set(state.get("train_categories") or [])
     data: dict[str, Any] = {
-        "run": {k: state.get(k) for k in ("name", "model", "policy_base", "created_at", "gpus", "adapter")},
+        "run": {**{k: state.get(k) for k in ("name", "model", "policy_base", "created_at", "gpus", "adapter",
+                                             "start_adapter")},
+                "display_model": _display_model(state)},
         "stages": state.get("stages", {}),
         "validation": _read_json(run_dir / "validation.json"),
         "calibration": state.get("calibration"),
@@ -495,14 +503,14 @@ def render_html(data: dict[str, Any]) -> str:
     return (_TEMPLATE
             .replace("{{title}}", _e(f"forge-rl report · {run.get('name') or ''}"))
             .replace("{{name}}", _e(run.get("name") or ""))
-            .replace("{{meta}}", _e(f"model {run.get('model')} · created {created}"))
+            .replace("{{meta}}", _e(f"model {run.get('display_model') or run.get('model')} · created {created}"))
             .replace("{{tiles}}", tiles_html)
             .replace("{{sections}}", "".join(sections)))
 
 
 def render_md(data: dict[str, Any]) -> str:
     run, base, final, cmp_ = data["run"], data.get("baseline"), data.get("final"), data.get("comparison")
-    lines = [f"# forge-rl report: {run.get('name')}", "", f"Model: `{run.get('model')}`", ""]
+    lines = [f"# forge-rl report: {run.get('name')}", "", f"Model: `{run.get('display_model') or run.get('model')}`", ""]
     if base and final and cmp_:
         lo, hi = cmp_["delta_ci95"]
         lines += ["| | base | trained |", "|---|---|---|",

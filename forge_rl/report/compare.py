@@ -39,7 +39,8 @@ def _run_row(run_dir: Path) -> dict[str, Any]:
     state = json.loads((run_dir / "state.json").read_text(encoding="utf-8"))
     config = yaml.safe_load((run_dir / "config.yaml").read_text(encoding="utf-8")) or {}
     evals = {label: load_summary(run_dir / "eval" / f"{label}.json") for label in ("baseline", "warmup", "final")}
-    row: dict[str, Any] = {"run": run_dir.name, "model": state.get("model"),
+    row: dict[str, Any] = {"run": run_dir.name, "model": state.get("base_model") or state.get("model"),
+                           "start_adapter": state.get("start_adapter"),
                            "config": {k: v for k, v in _flatten(config).items() if k not in IGNORED_KEYS}}
     for label, summary in evals.items():
         row[label] = summary.get("pass@1") if summary else None

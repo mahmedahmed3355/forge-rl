@@ -33,6 +33,9 @@ class ModelConfig:
     # How tool calls are read from the model's text when the tokenizer has no TRL response schema:
     # auto | hermes (<tool_call>{json}</tool_call>) | qwen3_coder (<function=...>) | mistral ([TOOL_CALLS]) | json
     tool_parser: str = "auto"
+    # Start from an existing LoRA adapter (local folder or Hugging Face repo id) on top of `name`.
+    # It is merged into the weights once per run; baseline measures it and training continues from it.
+    adapter: str | None = None
 
 
 @dataclass
@@ -331,6 +334,15 @@ def _check(cfg: ForgeConfig) -> None:
         raise ConfigError("sandbox.network must be 'task' or 'none'")
     if str(cfg.warmup.enabled).lower() not in ("auto", "true", "false"):
         raise ConfigError("warmup.enabled must be auto, true or false")
+    if cfg.model.adapter:
+        adapter = Path(cfg.model.adapter).expanduser()
+        if not adapter.is_absolute() and (Path(cfg.project_dir) / adapter).exists():
+            adapter = Path(cfg.project_dir) / adapter
+        looks_local = adapter.exists() or cfg.model.adapter.startswith((".", "/", "~"))
+        if looks_local:
+            if not (adapter / "adapter_config.json").is_file():
+                raise ConfigError(f"model.adapter: {adapter} is not a LoRA adapter folder (no adapter_config.json)")
+            cfg.model.adapter = str(adapter.resolve())
     for key, value in (("model.tool_parser", cfg.model.tool_parser), ("warmup.teacher.tool_parser", cfg.warmup.teacher.tool_parser)):
         if value not in ("auto", "hermes", "qwen3_coder", "mistral", "json"):
             raise ConfigError(f"{key} must be auto, hermes, qwen3_coder, mistral or json")
@@ -378,10 +390,25 @@ def pick_model_for_gpu(gpus: list[dict[str, Any]]) -> str:
     return "Qwen/Qwen3-0.6B"
 
 
+def adapter_base_model(adapter: str | None) -> str | None:
+    """The base model a local LoRA adapter was trained on (adapter_config.json), if known."""
+    if not adapter:
+        return None
+    config = Path(adapter).expanduser() / "adapter_config.json"
+    if not config.is_file():
+        return None
+    try:
+        import json
+        return json.loads(config.read_text(encoding="utf-8")).get("base_model_name_or_path") or None
+    except (OSError, ValueError):
+        return None
+
+
 def resolve_auto_model(cfg: ForgeConfig) -> str:
     if cfg.model.name != "auto":
         return cfg.model.name
-    cfg.model.name = pick_model_for_gpu(detect_gpus())
+    base = adapter_base_model(cfg.model.adapter)
+    cfg.model.name = base or pick_model_for_gpu(detect_gpus())
     return cfg.model.name
 
 

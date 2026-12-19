@@ -15,6 +15,7 @@ run that is already in progress.
 | `chat_template_kwargs` | `null` | Extra chat-template arguments. `null` disables thinking for Qwen3 (`enable_thinking: false`). |
 | `dtype` | `auto` | `auto`, `bfloat16`, `float16` or `float32`. |
 | `max_model_len` | `32768` | Context length for generation; episodes that outgrow it end as `context_exceeded`. |
+| `adapter` | `null` | Start from an existing LoRA adapter (local folder with `adapter_config.json`, or a Hugging Face repo id). Merged into `name` once per run (`runs/<run>/start-model`); baseline measures base + adapter and training continues from it. With `name: auto`, the base model is read from the adapter. |
 | `tool_parser` | `auto` | How tool calls are read from text when TRL does not know the chat template: `auto`, `hermes`, `qwen3_coder`, `mistral`, `json`. `forge check-model` tells you which one fits. |
 
 ## agent

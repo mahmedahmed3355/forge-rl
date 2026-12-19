@@ -4,6 +4,8 @@ from __future__ import annotations
 import asyncio
 import json
 
+import pytest
+
 from forge_rl.agent.loop import run_episodes
 from forge_rl.config import load_config
 from forge_rl.pipeline import Context, Run, run_pipeline
@@ -263,3 +265,43 @@ def test_batch_plan_always_forms_whole_groups():
                 assert plan["completions_per_step"] % gens == 0
                 assert plan["prompts_per_step"] >= 4
                 assert plan["completions_per_step"] == micro * world * plan["gradient_accumulation_steps"]
+
+
+def test_run_starts_from_an_existing_adapter(tmp_path):
+    from forge_rl.config import ConfigError
+    project = make_project(tmp_path, {"train": ["hello-file"], "test": ["csv-total"]})
+    adapter = project / "my-lora"
+    adapter.mkdir()
+    (adapter / "adapter_config.json").write_text(json.dumps({"base_model_name_or_path": "org/base-7b"}))
+
+    # model.name: auto takes the adapter's base model; a relative path is resolved against the project
+    cfg = load_config(project, {"model": {"adapter": "my-lora"}, "warmup": {"enabled": "false"}})
+    from forge_rl.config import resolve_auto_model
+    assert cfg.model.adapter == str(adapter.resolve()) and resolve_auto_model(cfg) == "org/base-7b"
+    with pytest.raises(ConfigError, match="not a LoRA adapter"):
+        load_config(project, {"model": {"adapter": "./tasks"}})
+    assert load_config(project, {"model": {"adapter": "user/hub-lora"}}).model.adapter == "user/hub-lora"
+
+    merges, loaded = [], []
+
+    def merger(base, lora, out):
+        merges.append((base, lora))
+        out.mkdir(parents=True, exist_ok=True)
+        return out
+
+    def factory(cfg, model, adapter=None, **_):
+        loaded.append(model)
+        return ScriptedPolicy({"csv": ["echo SOLVE"]}, name=model)
+
+    run = Run.create(cfg, "from-lora")
+    ctx = Context(images=FakeImages(), sandbox_factory=FakeSandbox, policy_factory=factory, merger=merger,
+                  log=lambda *_: None)
+    run_pipeline(run, ["validate", "baseline", "calibrate"], isolate=False, ctx=ctx)
+    run.reload()
+    start = str(run.dir / "start-model")
+    assert merges == [("org/base-7b", str(adapter.resolve()))]          # merged exactly once
+    assert run.state["model"] == run.state["policy_base"] == start
+    assert set(loaded) == {start}                                       # baseline measured base + adapter
+    run_pipeline(run, ["report"], isolate=False, ctx=ctx)
+    data = json.loads((run.dir / "report" / "report.json").read_text())
+    assert data["run"]["display_model"] == f"org/base-7b + adapter {adapter.resolve()}"
