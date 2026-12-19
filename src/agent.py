@@ -36,11 +36,20 @@ class Agent:
         dtype = torch.bfloat16 if torch.cuda.is_available() and torch.cuda.is_bf16_supported() else (
             torch.float16 if torch.cuda.is_available() else torch.float32
         )
-        self.model = AutoModelForCausalLM.from_pretrained(
+        base_model = AutoModelForCausalLM.from_pretrained(
             self.model_name, torch_dtype=dtype,
             device_map="auto" if torch.cuda.is_available() else None,
             trust_remote_code=False,
         )
+        adapter_path = self.cfg.get("adapter_path")
+        if adapter_path:
+            try:
+                from peft import PeftModel
+            except ImportError as exc:
+                raise RuntimeError("Install peft to load a trained adapter") from exc
+            self.model = PeftModel.from_pretrained(base_model, adapter_path)
+        else:
+            self.model = base_model
         self.model.eval()
 
     def _load_vllm(self) -> None:
