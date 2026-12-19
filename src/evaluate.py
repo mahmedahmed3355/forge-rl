@@ -20,6 +20,10 @@ def evaluate(config_path: str = "config/default.yaml", k: int = 4) -> dict:
     tasks = load_tasks(cfg["paths"]["eval_tasks"], expected_split="eval")
     if not tasks:
         raise ValueError("No evaluation tasks found; refusing to report a misleading score")
+    # Prefer the trained GRPO adapter when it exists; otherwise evaluate the base model.
+    adapter_path = Path(cfg["paths"].get("output_dir", "outputs")) / "grpo" / "final"
+    if adapter_path.is_dir():
+        cfg["model"]["adapter_path"] = str(adapter_path)
     agent = Agent(cfg)
     rows = []
     for task in tasks:
