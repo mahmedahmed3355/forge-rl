@@ -6,7 +6,7 @@ split = "train"                 # "train" or "eval"
 
 # How the harness/reward layer verifies an attempt.
 # The verifier receives the agent's answer and must emit a reward.
-verify_cmd = "bash tests/run_verify.sh"
+verify_cmd = "bash tests/run_verify.sh"\nanswer_file = "vec_add.cu"\ntimeout_seconds = 180
 
 # Oracle (optional): reference solution used for SFT + the oracle=1.0 control.
 oracle_cmd = "bash solution/solve.sh"
