@@ -79,7 +79,7 @@ def train_grpo(cfg: ForgeConfig, tasks: list[Task], model_path: str, output_dir:
         from peft import LoraConfig  # noqa: PLC0415
         from trl import GRPOConfig, GRPOTrainer  # noqa: PLC0415
     except ImportError as exc:
-        raise RuntimeError("Training needs the extras: pip install 'forge-rl[train,vllm]'") from exc
+        raise RuntimeError("Training needs the extras: pip install 'terminal-forge-rl[train,vllm]'") from exc
     if not tasks:
         raise ValueError("no training tasks left after validation and calibration")
 

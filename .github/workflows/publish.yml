@@ -1,0 +1,76 @@
+name: publish
+
+# Publishes terminal-forge-rl to PyPI with Trusted Publishing (no API token stored in the repo).
+#   * Publishing a GitHub release tagged vX.Y.Z uploads to PyPI (the tag must match pyproject's version).
+#   * "Run workflow" by hand uploads to TestPyPI (or PyPI) for a dry run.
+# One-time setup: docs/publishing.md
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "testpypi or pypi"
+        required: true
+        default: testpypi
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check versions agree
+        run: |
+          v=$(python -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
+          p=$(python -c "import re; print(re.search(r'__version__ = \"(.+)\"', open('forge_rl/__init__.py').read()).group(1))")
+          [ "$v" = "$p" ] || { echo "pyproject $v != forge_rl.__version__ $p"; exit 1; }
+          if [ "${{ github.event_name }}" = "release" ] && [ "v$v" != "${{ github.ref_name }}" ]; then
+            echo "release tag ${{ github.ref_name }} does not match version v$v"; exit 1
+          fi
+      - run: pip install build twine pytest
+      - run: python -m build
+      - run: twine check dist/*
+      - name: Install the wheel and smoke-test the CLI
+        run: |
+          pip install dist/*.whl
+          forge version
+          forge init /tmp/demo --examples
+          forge validate --project /tmp/demo --no-docker
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  pypi:
+    needs: build
+    if: github.event_name == 'release' || inputs.target == 'pypi'
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+
+  testpypi:
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && inputs.target == 'testpypi'
+    runs-on: ubuntu-latest
+    environment: testpypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/

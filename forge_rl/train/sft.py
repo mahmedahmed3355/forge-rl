@@ -60,7 +60,7 @@ def run_sft(cfg: ForgeConfig, rows: list[dict[str, Any]], model_path: str, outpu
         from peft import LoraConfig  # noqa: PLC0415
         from trl import SFTConfig, SFTTrainer  # noqa: PLC0415
     except ImportError as exc:
-        raise RuntimeError("Warm-up needs the extras: pip install 'forge-rl[train]'") from exc
+        raise RuntimeError("Warm-up needs the extras: pip install 'terminal-forge-rl[train]'") from exc
     if not rows:
         raise ValueError("no successful trajectories to imitate")
     w = cfg.warmup

@@ -23,7 +23,9 @@ for warm-up, training and evaluation, so the score measures exactly what trainin
 ## Quick start
 
 ```bash
-pip install "forge-rl[train,vllm] @ git+https://github.com/mahmedahmed3355/forge-rl"
+pip install "terminal-forge-rl[train,vllm]"
+# or the latest code from GitHub:
+pip install "terminal-forge-rl[train,vllm] @ git+https://github.com/mahmedahmed3355/forge-rl"
 
 forge init my-agent --examples     # project with 3 training + 2 test example tasks
 cd my-agent

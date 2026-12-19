@@ -236,3 +236,13 @@ def test_openai_policy_against_local_server():
         assert too_long.error == "context_exceeded"
     finally:
         server.shutdown()
+
+
+def test_versions_agree():
+    import re
+    from pathlib import Path
+
+    import forge_rl
+    root = Path(__file__).resolve().parents[1]
+    version = re.search(r'^version = "(.+)"', (root / "pyproject.toml").read_text(), re.MULTILINE).group(1)
+    assert version == forge_rl.__version__

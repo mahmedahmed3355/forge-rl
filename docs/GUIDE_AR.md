@@ -11,7 +11,9 @@ forge-rl فريم ورك لتدريب أجنت ترمينال بالـ Reinforce
 ## التسطيب
 
 ```bash
-pip install "forge-rl[train,vllm] @ git+https://github.com/mahmedahmed3355/forge-rl"
+pip install "terminal-forge-rl[train,vllm]"
+# أو آخر كود من GitHub:
+pip install "terminal-forge-rl[train,vllm] @ git+https://github.com/mahmedahmed3355/forge-rl"
 ```
 
 محتاج: Linux، وPython 3.10 أو أحدث، وDocker، وكارت NVIDIA للمراحل اللي فيها موديل.

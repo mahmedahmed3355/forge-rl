@@ -3,7 +3,7 @@ requires = ["hatchling>=1.24"]
 build-backend = "hatchling.build"
 
 [project]
-name = "forge-rl"
+name = "terminal-forge-rl"
 version = "0.2.0"
 description = "Train terminal agents with reinforcement learning on your own Harbor / Terminal-Bench tasks."
 readme = "README.md"
@@ -33,13 +33,15 @@ train = [
 # Fast batched generation for evaluation, calibration and GRPO rollouts.
 vllm = ["vllm>=0.10"]
 dev = ["pytest>=8"]
-all = ["forge-rl[train,vllm,dev]"]
+all = ["terminal-forge-rl[train,vllm,dev]"]
 
 [project.scripts]
 forge = "forge_rl.cli:main"
 
 [project.urls]
 Repository = "https://github.com/mahmedahmed3355/forge-rl"
+Documentation = "https://github.com/mahmedahmed3355/forge-rl/tree/main/docs"
+Issues = "https://github.com/mahmedahmed3355/forge-rl/issues"
 
 [tool.hatch.build.targets.wheel]
 packages = ["forge_rl"]

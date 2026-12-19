@@ -105,7 +105,7 @@ def doctor(project: str = ProjectOpt):
             row(module, True, getattr(mod, "__version__", "installed"))
         except Exception:  # noqa: BLE001
             row(module, False if needed else None,
-                "pip install 'forge-rl[train]'" if needed else "pip install 'forge-rl[vllm]' (faster rollouts)")
+                "pip install 'terminal-forge-rl[train]'" if needed else "pip install 'terminal-forge-rl[vllm]' (faster rollouts)")
     for split, directory in (("train", cfg.train_dir), ("test", cfg.test_dir)):
         tasks, errors = load_split(directory, split)
         row(f"{split} tasks", bool(tasks), f"{len(tasks)} loaded, {len(errors)} unreadable in {directory}")
