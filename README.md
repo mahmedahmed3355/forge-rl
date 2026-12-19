@@ -1,75 +1,145 @@
-# forge-rl
+# Forge-RL
 
-A small, pluggable **RLVR (Reinforcement Learning with Verifiable Rewards)** trainer.
-Bring your own **tasks** (Terminal-Bench / Harbor style, each with a verifier) and your
-own **agent** (any HF model), and this repo trains the agent on your tasks and benchmarks it.
+**Forge-RL** is an extensible RLVR (Reinforcement Learning with Verifiable Rewards) research framework for training language models on engineering tasks with executable verifiers.
 
-> The heavy RL lifting is done by an existing framework (**TRL `GRPOTrainer`** + **LoRA**).
-> This repo is the thin orchestration layer that wires *your tasks* + *your model* into it.
+> Status: functional MVP in active development. Single-turn task loading, model generation, verifier-backed rollouts, GRPO/SFT entry points, and held-out evaluation are implemented. Agentic container environments and production-grade isolation are not yet implemented.
 
----
+## Architecture
 
-## The pipeline (one flow)
+```text
+tasks/train ──► Task Loader ──► Prompt + Agent ──► Completion
+                                                    │
+                                                    ▼
+                                            Task Verifier
+                                                    │
+                                                    ▼
+                                                Reward
+                                                    │
+                                                    ▼
+                                               GRPO update
 
+tasks/eval ──► same rollout/verifier path ──► Pass@k report
 ```
-tasks/train  ──►  harness.rollout(agent, task)  ──►  (trajectory, reward)  ──►  GRPOTrainer (update weights)
-                        │  agent.py  → generates attempt (vLLM/HF backend)
-                        │  env.py    → environment (Gymnasium-style, for agentic tasks)
-                        │  reward.py → runs the task verifier → reward (1/0)
-tasks/eval   ──►  harness.rollout(agent, task)  ──►  Pass@k
-```
 
-## Which piece lives where
+## Components
 
-| Concept | File | Job |
-|---|---|---|
-| Terminal-Bench tasks (**your work**) | `tasks/train`, `tasks/eval` | problem + verifier |
-| Harness (the engine) | `src/harness.py` | run agent against a task → `(trajectory, reward)` |
-| Environment (Gymnasium) | `src/env.py` | step/reset interface for agentic tasks |
-| Agent loader (+ vLLM) | `src/agent.py` | load model, generate (vLLM fast / HF fallback) |
-| Reward (verifier) | `src/reward.py` | run a task's verifier → normalized reward |
-| RL training (TRL/GRPO) | `src/train.py` | rollouts → update weights |
-| Evaluation | `src/evaluate.py` | held-out tasks → Pass@k |
-| SFT warm-up (optional) | `src/sft.py` | fine-tune on oracle solutions first |
+| Module | Responsibility |
+|---|---|
+| `src/task_loader.py` | Parse and validate task packages |
+| `src/agent.py` | Hugging Face and optional vLLM generation adapters |
+| `src/harness.py` | Single-turn rollout and grouped sampling |
+| `src/reward.py` | Execute task verifier and normalize reward |
+| `src/train.py` | TRL GRPO fine-tuning with verifier reward |
+| `src/sft.py` | Optional oracle-based supervised warm-up |
+| `src/evaluate.py` | Held-out Pass@k and per-domain report |
+| `src/env.py` | Reserved for future sandboxed multi-step environments |
 
-## Tools used
+## Requirements
 
-- **TRL** (`GRPOTrainer`) — the RLVR algorithm + weight updates
-- **PEFT / LoRA** — light training on a single GPU (Kaggle/Colab)
-- **Transformers** — load the model (e.g. small Qwen)
-- **vLLM** (optional) — fast rollout generation
-- **Gymnasium** — environment interface for agentic (multi-step) tasks
+- Python 3.10+
+- PyTorch 2.4+
+- CUDA toolkit and a compatible NVIDIA GPU for CUDA tasks
+- Hugging Face access to the selected model
+- vLLM is optional and used for inference rollouts; GRPO training currently uses the HF backend
 
-> Not needed for a small demo: Kubernetes / distributed training. Those belong to whoever
-> runs this at production scale (the lab), not to the task author. `train.py` can still scale
-> later via `accelerate` / DeepSpeed, but that is an operator concern.
-
-## Usage
+Install:
 
 ```bash
+python -m venv .venv
+source .venv/bin/activate
+pip install -U pip
 pip install -r requirements.txt
-
-# 1) drop your tasks into tasks/train and tasks/eval  (see the example task)
-# 2) set your model in config/default.yaml
-# 3) run:
-bash scripts/run_sft.sh     # optional warm-up
-bash scripts/run_rl.sh      # RL training on tasks/train
-bash scripts/run_eval.sh    # benchmark on tasks/eval  → Pass@k
+pip install pytest
 ```
 
-## Task contract (what makes it pluggable)
+For CUDA task execution, install the CUDA toolkit matching your driver/PyTorch environment and verify `nvcc` is on PATH.
 
-Every task is a folder under `tasks/train/` or `tasks/eval/`:
+## Task contract
 
-```
+Each task is a self-contained directory:
+
+```text
 <task_id>/
-├── task.toml            # id, domain, difficulty, split, verify_cmd
-├── instruction.md       # the prompt shown to the agent
-├── environment/         # (agentic only) setup / Dockerfile
-├── solution/solve.sh    # oracle (optional: used by SFT + sanity checks)
-└── tests/verify.*       # the verifier → prints a reward (or exit code)
+├── task.toml
+├── instruction.md
+├── solution/solve.sh       # optional trusted oracle
+└── tests/                  # verifier and supporting files
 ```
 
-A valid task must satisfy the two controls:
-- **oracle scores 1.0** — the reference solution passes the verifier
-- **no-op scores 0.0** — the untouched starting state fails
+Example manifest:
+
+```toml
+id = "example-cuda-vecadd"
+domain = "cuda"
+difficulty = "easy"
+split = "train"
+verify_cmd = "bash tests/run_verify.sh"
+oracle_cmd = "bash solution/solve.sh"
+answer_file = "vec_add.cu"
+timeout_seconds = 180
+```
+
+The verifier receives these environment variables:
+
+- `FORGE_ANSWER_PATH`: absolute path to the generated artifact.
+- `FORGE_TASK_ID`: task identifier.
+
+A verifier must exit with status 0 and print a numeric reward in the range [0, 1] as its final non-empty stdout line. A task package is executable code: only run trusted tasks. The current subprocess runner enforces a timeout, **not a security sandbox**. Do not run untrusted task packages on a machine with secrets or privileged access.
+
+## Run
+
+```bash
+# Validate task packages and run unit tests
+pytest -q
+
+# Optional oracle warm-up
+bash scripts/run_sft.sh config/default.yaml
+
+# GRPO fine-tuning
+bash scripts/run_rl.sh config/default.yaml
+
+# Evaluate on held-out tasks (Pass@4 by default)
+bash scripts/run_eval.sh config/default.yaml
+```
+
+To use the CUDA-oriented example configuration:
+
+```bash
+bash scripts/run_rl.sh config/example_cuda.yaml
+```
+
+The CUDA example requires `nvcc` and a usable NVIDIA GPU. The regular Python contract tests do not require a GPU.
+
+## Configuration
+
+See `config/default.yaml`. Important fields:
+
+- `model.name`: Hugging Face model id or local model path.
+- `model.backend`: `hf` or `vllm` for inference. GRPO currently requires `hf`.
+- `model.num_samples`: number of completions sampled per prompt.
+- `lora.*`: PEFT LoRA settings.
+- `train.*`: GRPO optimization settings.
+- `paths.*`: train/eval split and output directories.
+
+## Evaluation protocol
+
+Training and evaluation tasks must be disjoint. Forge-RL refuses to report a score when the evaluation split is empty. Pass@k marks a task solved if any of its k attempts receives reward 1.0. Reports include task-level results and per-domain breakdowns and are written to `outputs/evaluation.json`.
+
+## Current limitations / roadmap
+
+- [x] Task manifest and instruction loading
+- [x] HF/vLLM generation adapter
+- [x] Single-turn grouped rollouts
+- [x] Timeout-bounded verifier execution and numeric reward parsing
+- [x] GRPO and SFT training entry points
+- [x] Held-out Pass@k evaluation
+- [ ] Container/OS-level verifier sandbox with CPU, memory, process and filesystem limits
+- [ ] Isolated per-rollout workspaces and artifact provenance
+- [ ] Multi-step Gymnasium environment and tool-use trajectory training
+- [ ] Performance-aware and multi-objective rewards
+- [ ] Experiment tracking, checkpoint evaluation and reproducibility metadata
+- [ ] End-to-end GPU CI
+
+## Research integrity
+
+A passing verifier is only as trustworthy as its tests. Use independent hidden tests, validate oracle and no-op controls, prevent train/eval contamination, and report uncertainty across seeds. Do not interpret a rising training reward as evidence of generalization without held-out evaluation.
