@@ -48,11 +48,35 @@ workdir = "/app"
 
 Older manifests (`version = "1.0"`, `memory = "2G"`, `allow_internet = false`) are understood too.
 
+## Shared or separate verifier
+
+By default (Harbor's *shared* mode) the tests run in the container the agent worked in; forge-rl first
+kills every process the agent left running. For stronger isolation use Harbor's *separate* mode and
+declare which files are the agent's output:
+
+```toml
+schema_version = "1.4"
+artifacts = ["/app/answer.txt"]       # top-level, before the first [table]
+
+[verifier]
+environment_mode = "separate"
+```
+
+Only the artifacts are copied out; the agent's container is removed and the tests run in a fresh container
+from the task image (or from `tests/Dockerfile` / `[verifier.environment].docker_image`, with the tests
+bundled in it). Inputs the agent may have tampered with are back to their original state. The example
+tasks `count-errors` and `csv-total` use this mode.
+
+Run the agent as a non-root user (`[agent] user = "1000"` plus `RUN chown -R 1000:1000 /app` in the
+Dockerfile, as the examples do) so it cannot modify the system the tests rely on.
+
 ## What happens at runtime
 
 1. A container starts from the task image (`sleep infinity` as PID 1, resource limits applied).
 2. The agent runs commands with `run_command`; each command starts a fresh bash in `workdir`.
-3. When the agent is done, `tests/` is copied to `/tests` and `bash /tests/test.sh` runs as the verifier user.
+3. When the agent is done, its leftover processes are killed (shared mode) or its artifacts are moved to a
+   fresh container (separate mode); then `tests/` is copied to `/tests` and `bash /tests/test.sh` runs as the
+   verifier user.
 4. The reward is read from `/logs/verifier/reward.json` (if present) or `/logs/verifier/reward.txt`.
    For JSON, the `reward` key is used, or the mean of all values when there is no `reward` key.
    Rewards are clamped to [0, 1] for training.

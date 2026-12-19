@@ -8,7 +8,7 @@ import sys
 import webbrowser
 from importlib import resources
 from pathlib import Path
-from typing import List, Optional
+from typing import NoReturn, Optional
 
 import typer
 from rich.console import Console
@@ -25,7 +25,7 @@ ProjectOpt = typer.Option(".", "--project", "-p", help="Project directory (conta
 SetOpt = typer.Option(None, "--set", "-s", help="Override a config value, e.g. -s train.max_steps=50 (repeatable).")
 
 
-def _cfg(project: str, overrides: Optional[List[str]] = None):
+def _cfg(project: str, overrides: Optional[list[str]] = None):
     try:
         return load_config(project, merge_overrides(overrides or []))
     except ConfigError as exc:
@@ -33,7 +33,7 @@ def _cfg(project: str, overrides: Optional[List[str]] = None):
         raise typer.Exit(2) from exc
 
 
-def _fail(message: str, code: int = 1) -> None:
+def _fail(message: str, code: int = 1) -> NoReturn:
     console.print(f"[red]error:[/] {message}")
     raise typer.Exit(code)
 
@@ -103,7 +103,7 @@ def doctor(project: str = ProjectOpt):
         try:
             mod = __import__(module)
             row(module, True, getattr(mod, "__version__", "installed"))
-        except Exception:  # noqa: BLE001
+        except Exception:
             row(module, False if needed else None,
                 "pip install 'terminal-forge-rl[train]'" if needed else "pip install 'terminal-forge-rl[vllm]' (faster rollouts)")
     for split, directory in (("train", cfg.train_dir), ("test", cfg.test_dir)):
@@ -116,9 +116,9 @@ def doctor(project: str = ProjectOpt):
 
 # -------------------------------------------------------------- validate
 @app.command()
-def validate(project: str = ProjectOpt, overrides: Optional[List[str]] = SetOpt,
+def validate(project: str = ProjectOpt, overrides: Optional[list[str]] = SetOpt,
              split: Optional[str] = typer.Option(None, help="Only 'train' or 'test'."),
-             task: Optional[List[str]] = typer.Option(None, "--task", "-t", help="Only these task ids."),
+             task: Optional[list[str]] = typer.Option(None, "--task", "-t", help="Only these task ids."),
              no_docker: bool = typer.Option(False, "--no-docker", help="Static checks only (fast, no containers)."),
              no_cache: bool = typer.Option(False, "--no-cache", help="Re-run every Docker check."),
              as_json: bool = typer.Option(False, "--json", help="Print the full report as JSON.")):
@@ -164,7 +164,7 @@ def validate(project: str = ProjectOpt, overrides: Optional[List[str]] = SetOpt,
 
 # ------------------------------------------------------------------ eval
 @app.command("eval")
-def eval_cmd(project: str = ProjectOpt, overrides: Optional[List[str]] = SetOpt,
+def eval_cmd(project: str = ProjectOpt, overrides: Optional[list[str]] = SetOpt,
              model: Optional[str] = typer.Option(None, help="HF model id or local path (default: config model)."),
              adapter: Optional[str] = typer.Option(None, help="LoRA adapter directory to load on top."),
              endpoint: Optional[str] = typer.Option(None, help="OpenAI-compatible base URL instead of a local model."),
@@ -224,7 +224,7 @@ def _print_summary(summary: dict) -> None:
 
 # ------------------------------------------------------------------- run
 @app.command()
-def run(project: str = ProjectOpt, overrides: Optional[List[str]] = SetOpt,
+def run(project: str = ProjectOpt, overrides: Optional[list[str]] = SetOpt,
         name: Optional[str] = typer.Option(None, help="Run name (default: run-<timestamp>)."),
         stages: Optional[str] = typer.Option(None, help="Comma-separated subset, e.g. validate,baseline."),
         in_process: bool = typer.Option(False, help="Do not isolate GPU stages in subprocesses (debugging).")):
@@ -314,6 +314,31 @@ def report(name: Optional[str] = typer.Argument(None, help="Run name (default: l
 
 
 @app.command()
+def compare(runs: list[str] = typer.Argument(..., help="Two or more run names (or paths to run folders)."),
+            project: str = ProjectOpt,
+            out: Optional[str] = typer.Option(None, help="Also write compare.json / compare.md here.")):
+    """Compare runs: seed studies (mean ± spread) and ablations (which config keys differ)."""
+    from .report.compare import compare_runs, render_markdown
+    cfg = _cfg(project)
+    dirs = []
+    for name in runs:
+        path = Path(name)
+        path = path if (path / "state.json").is_file() else cfg.runs_dir / name
+        if not (path / "state.json").is_file():
+            _fail(f"run not found: {name}")
+        dirs.append(path)
+    result = compare_runs(dirs)
+    text = render_markdown(result)
+    console.print(text)
+    if out:
+        target = Path(out)
+        target.mkdir(parents=True, exist_ok=True)
+        (target / "compare.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+        (target / "compare.md").write_text(text, encoding="utf-8")
+        console.print(f"[dim]written to {target}[/]")
+
+
+@app.command()
 def export(name: Optional[str] = typer.Argument(None, help="Run name (default: latest)."), project: str = ProjectOpt,
            out: Optional[str] = typer.Option(None, help="Output directory (default: runs/<run>/model)."),
            checkpoint: Optional[str] = typer.Option(None, help="Adapter dir to export (default: final)."),
@@ -349,7 +374,21 @@ def version():
     console.print(__version__)
 
 
+def _exit_on_sigterm() -> None:
+    """SIGTERM (docker stop, a cloud VM shutting down, `kill`) unwinds like Ctrl-C, so `finally` blocks and
+    atexit handlers remove every container this process started."""
+    import signal
+
+    def handler(signum, frame):
+        raise SystemExit(128 + signum)
+    try:
+        signal.signal(signal.SIGTERM, handler)
+    except ValueError:  # not in the main thread
+        pass
+
+
 def main() -> None:
+    _exit_on_sigterm()
     app()
 
 

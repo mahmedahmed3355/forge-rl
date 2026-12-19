@@ -19,12 +19,29 @@ def latest_checkpoint(output_dir: Path) -> Path | None:
     return max(checkpoints, key=lambda p: int(p.name.split("-")[-1]), default=None)
 
 
-def build_grpo_args(cfg: ForgeConfig, output_dir: Path) -> dict[str, Any]:
+def batch_plan(prompts_per_step: int, num_generations: int, micro_batch: int, world: int) -> dict[str, int]:
+    """How TRL will batch one optimizer step.
+
+    TRL (1.x) generates `per_device_train_batch_size * world_size * steps_per_generation` completions per
+    step (steps_per_generation defaults to gradient_accumulation_steps) and requires that number to be a
+    multiple of `num_generations`, because every prompt contributes one full group. We pick the smallest
+    gradient accumulation that reaches `prompts_per_step` complete groups on this many processes.
+    """
+    micro = max(1, micro_batch)
+    target = max(1, prompts_per_step) * num_generations
+    accumulation = max(1, math.ceil(target / (micro * world)))
+    while (micro * world * accumulation) % num_generations:
+        accumulation += 1
+    completions = micro * world * accumulation
+    return {"per_device_train_batch_size": micro, "gradient_accumulation_steps": accumulation,
+            "completions_per_step": completions, "prompts_per_step": completions // num_generations,
+            "world_size": world}
+
+
+def build_grpo_args(cfg: ForgeConfig, output_dir: Path, world: int | None = None) -> dict[str, Any]:
     t = cfg.train
-    world = world_size()
-    generation_batch = t.prompts_per_step * t.num_generations
-    micro = max(1, t.micro_batch_size)
-    accumulation = max(1, math.ceil(generation_batch / (micro * world)))
+    plan = batch_plan(t.prompts_per_step, t.num_generations, t.micro_batch_size, world or world_size())
+    micro, accumulation = plan["per_device_train_batch_size"], plan["gradient_accumulation_steps"]
     args: dict[str, Any] = {
         "output_dir": str(output_dir),
         "learning_rate": t.learning_rate,
@@ -65,19 +82,56 @@ def _filter_fields(config_cls: type, values: dict[str, Any]) -> tuple[dict[str, 
 
 def _bf16_supported() -> bool:
     try:
-        import torch  # noqa: PLC0415
+        import torch
         return torch.cuda.is_available() and torch.cuda.is_bf16_supported()
-    except Exception:  # noqa: BLE001
+    except Exception:
         return False
+
+
+def _diagnostics_callback(path: Path):
+    """Per logging step: throughput (tokens/s) and peak GPU memory, appended to diagnostics.jsonl."""
+    import time
+
+    from transformers import TrainerCallback
+
+    class Diagnostics(TrainerCallback):
+        def __init__(self) -> None:
+            self.last_time = time.monotonic()
+            self.last_tokens = 0.0
+
+        def on_log(self, args, state, control, logs=None, **kwargs):
+            if not state.is_world_process_zero or not logs or "num_tokens" not in logs:
+                return
+            now = time.monotonic()
+            tokens = float(logs["num_tokens"])
+            record: dict[str, Any] = {"step": state.global_step,
+                                      "tokens_per_sec": round((tokens - self.last_tokens) / max(now - self.last_time, 1e-6), 1),
+                                      "step_time_sec": logs.get("step_time")}
+            self.last_time, self.last_tokens = now, tokens
+            try:
+                import torch
+                if torch.cuda.is_available():
+                    record["gpu_peak_memory_gb"] = round(max(torch.cuda.max_memory_allocated(i)
+                                                             for i in range(torch.cuda.device_count())) / 2**30, 2)
+                    record["gpu_reserved_gb"] = round(max(torch.cuda.memory_reserved(i)
+                                                          for i in range(torch.cuda.device_count())) / 2**30, 2)
+                    for i in range(torch.cuda.device_count()):
+                        torch.cuda.reset_peak_memory_stats(i)
+            except Exception:
+                pass
+            with path.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(record) + "\n")
+
+    return Diagnostics()
 
 
 def train_grpo(cfg: ForgeConfig, tasks: list[Task], model_path: str, output_dir: Path,
                images: ImageCache | None = None, log=print) -> Path:
     """Train a LoRA adapter on top of `model_path`. Returns the final adapter directory."""
     try:
-        from datasets import Dataset  # noqa: PLC0415
-        from peft import LoraConfig  # noqa: PLC0415
-        from trl import GRPOConfig, GRPOTrainer  # noqa: PLC0415
+        from datasets import Dataset
+        from peft import LoraConfig
+        from trl import GRPOConfig, GRPOTrainer
     except ImportError as exc:
         raise RuntimeError("Training needs the extras: pip install 'terminal-forge-rl[train,vllm]'") from exc
     if not tasks:
@@ -91,10 +145,16 @@ def train_grpo(cfg: ForgeConfig, tasks: list[Task], model_path: str, output_dir:
                                   rollout_log=output_dir / "rollouts.jsonl")
     rows = [{"prompt": build_messages(t, cfg.agent.system_prompt), "task_id": t.id} for t in tasks]
     # A step needs `prompts_per_step` distinct prompts; repeat a small task set to fill it.
-    rows = rows * max(1, math.ceil(cfg.train.prompts_per_step / len(rows)))
+    plan = batch_plan(cfg.train.prompts_per_step, cfg.train.num_generations, cfg.train.micro_batch_size,
+                      world_size())
+    rows = rows * max(1, math.ceil(plan["prompts_per_step"] / len(rows)))
     dataset = Dataset.from_list(rows)
 
     values = build_grpo_args(cfg, output_dir)
+    log(f"[forge] each step: {plan['prompts_per_step']} tasks x {cfg.train.num_generations} rollouts = "
+        f"{plan['completions_per_step']} episodes on {plan['world_size']} process(es); micro-batch "
+        f"{plan['per_device_train_batch_size']}, gradient accumulation {plan['gradient_accumulation_steps']}")
+    (output_dir / "batch_plan.json").write_text(json.dumps(plan, indent=1), encoding="utf-8")
     if not _bf16_supported():
         values["bf16"] = False
     kept, dropped = _filter_fields(GRPOConfig, values)
@@ -106,7 +166,8 @@ def train_grpo(cfg: ForgeConfig, tasks: list[Task], model_path: str, output_dir:
     peft_config = LoraConfig(r=lora.r, lora_alpha=lora.alpha, lora_dropout=lora.dropout,
                              target_modules=lora.target_modules, task_type="CAUSAL_LM") if lora.enabled else None
     trainer = GRPOTrainer(model=model_path, args=args, train_dataset=dataset,
-                          environment_factory=env_class, peft_config=peft_config)
+                          environment_factory=env_class, peft_config=peft_config,
+                          callbacks=[_diagnostics_callback(output_dir / "diagnostics.jsonl")])
     resume = latest_checkpoint(output_dir)
     if resume:
         log(f"[forge] resuming from {resume}")

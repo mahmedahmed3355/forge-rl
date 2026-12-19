@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import random
 from collections import Counter, defaultdict
+from collections.abc import Iterable
 from math import comb
 from statistics import mean
-from typing import Any, Iterable
+from typing import Any
 
 from ..agent.loop import Trajectory
 
@@ -66,6 +67,13 @@ def summarize(trajectories: list[Trajectory], ks: list[int], bootstrap_samples: 
     successes = [t for t in trajectories if t.success]
     failures = [t for t in trajectories if not t.success]
     first_words = Counter(_program(c) for t in trajectories for c in t.commands)
+    solved = len(successes)
+    cost = {
+        "successful_attempts": solved,
+        "completion_tokens_per_success": (sum(t.completion_tokens for t in trajectories) / solved) if solved else None,
+        "episode_seconds_per_success": (sum(t.duration_sec for t in trajectories) / solved) if solved else None,
+        "commands_per_success": (sum(t.turns for t in trajectories) / solved) if solved else None,
+    }
     return {
         "tasks": len(tasks),
         "episodes": len(trajectories),
@@ -79,6 +87,9 @@ def summarize(trajectories: list[Trajectory], ks: list[int], bootstrap_samples: 
         "mean_duration_sec": mean(t.duration_sec for t in trajectories),
         "terminations": dict(Counter(t.termination for t in trajectories)),
         "verifier_errors": sum(1 for t in trajectories if t.verify.get("error")),
+        "penalized_episodes": sum(1 for t in trajectories if getattr(t, "penalty", 0) > 0),
+        "episodes_with_stray_processes": sum(1 for t in trajectories if t.verify.get("stray_processes")),
+        "cost": cost,
         "hacking_flags": dict(flags),
         "episodes_with_severe_flags": sum(1 for t in trajectories
                                           if any(f["severity"] == "severe" for f in t.flags)),

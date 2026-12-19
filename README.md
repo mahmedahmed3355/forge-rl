@@ -17,8 +17,17 @@ forge run
 ```
 
 The weights are updated with TRL's `GRPOTrainer` (LoRA by default). Each rollout gets its own container,
-tool-output tokens are masked out of the loss, and the same prompt, tool and observation format are used
-for warm-up, training and evaluation, so the score measures exactly what training optimises.
+tool-output tokens are masked out of the loss, and the same prompt, tools, observation format and **reward
+policy** are used for warm-up, training and evaluation, so the score measures exactly what training optimises.
+
+```mermaid
+flowchart LR
+    A[tasks/train + tasks/test] --> V[validate] --> B[baseline] --> C[calibrate] --> W[warm-up SFT]
+    W --> G[GRPO with TRL] --> E[evaluate checkpoints] --> R[report]
+    G <--> D[(Docker container per rollout)]
+```
+
+More detail: [docs/architecture.md](docs/architecture.md).
 
 ## Quick start
 
@@ -69,6 +78,7 @@ Details: [docs/tasks.md](docs/tasks.md).
 | `forge resume [run]` | continue an interrupted run (training resumes from its last checkpoint) |
 | `forge status [run]` | stage-by-stage status and live training reward |
 | `forge report [run] [--open]` | rebuild and open the report |
+| `forge compare run1 run2 ...` | seed studies (mean ± spread) and ablations (which config keys differ) |
 | `forge export [run] [--push-to-hub user/name]` | merge LoRA into the weights; optionally upload |
 | `forge cleanup` | remove containers left behind by a crash |
 
@@ -86,6 +96,29 @@ Any config value can be overridden on the command line: `forge run -s train.max_
 | contamination | a test task duplicates or nearly duplicates a training task |
 
 Tasks without `solution/solve.sh` are marked *unverified* and excluded unless `validation.allow_unverified: true`.
+
+## Reward integrity and sandboxing
+
+The reward is the whole training signal, so forge-rl protects it at every step:
+
+* **Security profile** (`sandbox.security`): `standard` drops Linux capabilities the agent does not need and
+  sets `no-new-privileges`; `strict` also runs the agent as an unprivileged user that cannot modify system
+  files or the tools the tests use. CPU, memory, PID and (optionally) disk limits apply to every container.
+* **Grading isolation**: before the tests run in the agent's container, every process the agent left
+  running is killed. Tasks can instead use Harbor's **separate verifier**: only the declared `artifacts` are
+  copied to a fresh container, and the agent's container is removed before grading.
+* **One reward policy** (`forge_rl/reward.py`) for training and evaluation: raw verifier reward → clamped →
+  security penalty (touching `/logs/verifier`, the reward files or `/solution` scores 0) → final reward,
+  with the reasons recorded for every episode.
+* **Validation** proves the grader can say both "yes" (oracle) and "no" (no-op) before a task is used.
+
+See [SECURITY.md](SECURITY.md) for the threat model and its limits.
+
+## Tools
+
+The agent's tools come from a registry shared by evaluation and training (`agent.tools`):
+`run_command` (default), `read_file` and `write_file`. Adding a tool is one schema function and one
+builder; see [docs/python-api.md](docs/python-api.md#add-a-tool).
 
 ## The report
 
@@ -146,23 +179,54 @@ print(forge.summary(run)["insights"])
 * Containers start lazily on the first command; commands and grading are `async`, so all rollouts of a batch
   run in parallel. Grading copies `tests/` into the container only after the agent is done, exactly like Harbor.
 * A rollout that touches `/logs/verifier`, the reward files or `/solution` gets reward 0
-  (`train.penalize_hacking`) and is flagged in the report.
+  (`reward.penalize_hacking`; the same rule applies in evaluation) and is flagged in the report.
 * GPU stages run in separate processes so GPU memory is fully released between the evaluation model,
   the SFT trainer and the GRPO trainer. With several GPUs, training is launched with `accelerate`.
+
+## Experiments
+
+Every run measures the base model, the warm-up model (when warm-up ran), every checkpoint and the final
+adapter on the same held-out tasks. For seeds and ablations (GRPO vs SFT-only, with or without warm-up,
+group size, KL, tools), run several configurations and line them up with `forge compare`; see
+[docs/experiments.md](docs/experiments.md).
+
+## Documentation
+
+* [Writing tasks](docs/tasks.md) · [Harbor compatibility](docs/harbor-compatibility.md)
+* [Configuration](docs/configuration.md) · [Python API](docs/python-api.md)
+* [Architecture](docs/architecture.md) · [Experiments](docs/experiments.md)
+* [Google Cloud / AWS](docs/cloud.md) · [Publishing](docs/publishing.md)
+* [دليل بالعربي](docs/GUIDE_AR.md)
 
 ## Development
 
 ```bash
 pip install -e ".[dev]"
 pytest -m "not docker"   # fast tests, no Docker, no GPU
-pytest                   # also the Docker integration tests
+pytest                   # also Docker integration and the CPU training smoke test
+ruff check . && mypy
 ```
 
-## Status and limits
+See [CONTRIBUTING.md](CONTRIBUTING.md).
 
-forge-rl 0.2 supports single-container Linux tasks. Not yet supported: docker-compose environments,
-multi-step Harbor tasks, task-level MCP servers, and remote sandboxes (Modal, Daytona, E2B). Containers
-give isolation, not a hardened security boundary: only run task packages you trust.
+## Status and roadmap
+
+forge-rl 0.2 supports single-container Linux tasks in shared and separate verifier modes. The training
+stack is tested end to end on CPU with a tiny model in CI; large-scale GPU runs are the next milestone.
+
+Planned:
+
+* **forge-rl engineering benchmark**: held-out task suites for Linux & systems, backend debugging,
+  MLOps / infrastructure and CUDA / GPU engineering, with published baselines.
+* Harbor docker-compose environments, multi-step tasks and task MCP servers.
+* Remote sandboxes (Modal, Daytona, E2B) so containers can run away from the training GPUs.
+* Multi-GPU and multi-node training tests.
+
+Containers give isolation, not a hardened security boundary: only run task packages you trust.
 
 A passing verifier is only as trustworthy as its tests. Keep test tasks held out, check the validation
 report, and judge progress by the held-out numbers, not by the training reward.
+
+## License
+
+[Apache-2.0](LICENSE)

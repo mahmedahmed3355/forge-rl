@@ -2,16 +2,20 @@
 
 TRL (>= 1.20) runs the multi-turn loop itself when given `environment_factory`:
 for every rollout it calls `reset(**dataset_row)`, exposes the public methods
-as tools (here: `run_command`), and at the end calls `get_reward()`. Tool
-output tokens are masked out of the loss by TRL (`tool_mask`).
+as tools, and at the end calls `get_reward()`. Tool-output tokens are masked
+out of the loss by TRL (`tool_mask`).
 
-Each rollout gets its own container. Containers start lazily on the first tool
-call and both tools and grading are async, so TRL runs all rollouts of a batch
-concurrently.
+The tool methods are generated from the tool registry (`agent.tools` in the
+config), with the same names, signatures and docstrings the evaluation loop
+uses. Each rollout gets its own container; containers start lazily on the first
+tool call, and tools and grading are async, so TRL runs all rollouts of a batch
+concurrently. The reward comes from `forge_rl.reward.score`, the same policy
+evaluation uses.
 """
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import threading
 import time
@@ -19,11 +23,33 @@ from pathlib import Path
 from typing import Any
 
 from ..agent import tools as agent_tools
-from ..agent.hacking import is_severe, scan_commands
+from ..agent.hacking import scan_commands
 from ..config import ForgeConfig
-from ..env.docker import ExecResult, ImageCache, SandboxError
+from ..env.docker import ImageCache, SandboxError
 from ..env.runtime import SandboxFactory, TaskRuntime
+from ..reward import score
 from ..tasks.model import Task
+
+
+def _tool_method(tool: agent_tools.Tool):
+    """An async method with the tool's exact signature and docstring (TRL builds the schema from them)."""
+    signature = inspect.signature(tool.schema_fn)
+
+    async def method(self, *args: Any, **kwargs: Any) -> str:
+        try:
+            arguments = signature.bind(*args, **kwargs).arguments
+        except TypeError as exc:                # wrong arguments from the model: tell it, run nothing
+            return f"error: {exc}"
+        return await self._call_tool(tool, dict(arguments))
+
+    self_param = inspect.Parameter("self", inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    method.__signature__ = signature.replace(  # type: ignore[attr-defined]
+        parameters=[self_param, *signature.parameters.values()])
+    method.__annotations__ = dict(tool.schema_fn.__annotations__)
+    method.__doc__ = tool.schema_fn.__doc__
+    method.__name__ = tool.name
+    method.__qualname__ = f"TerminalEnv.{tool.name}"
+    return method
 
 
 def make_terminal_env(tasks: dict[str, Task], cfg: ForgeConfig, *, images: ImageCache | None = None,
@@ -51,6 +77,7 @@ def make_terminal_env(tasks: dict[str, Task], cfg: ForgeConfig, *, images: Image
             self._start_error: str | None = None
             self._lock: asyncio.Lock | None = None
             self._started_at = 0.0
+            self._timing = {"start_sec": 0.0, "tools_sec": 0.0, "verify_sec": 0.0}
 
         # -- TRL lifecycle -------------------------------------------------
         def reset(self, task_id: str | None = None, **_: Any) -> None:
@@ -64,66 +91,75 @@ def make_terminal_env(tasks: dict[str, Task], cfg: ForgeConfig, *, images: Image
             self._start_error = None
             self._lock = None
             self._started_at = time.monotonic()
+            self._timing = {"start_sec": 0.0, "tools_sec": 0.0, "verify_sec": 0.0}
             return None                             # the prompt already holds the instruction
 
-        async def _ensure_started(self) -> bool:
+        async def _start(self, runtime: TaskRuntime) -> bool:
             if self._lock is None:
                 self._lock = asyncio.Lock()
             async with self._lock:
-                if self._runtime is not None and self._runtime.sandbox is None and self._start_error is None:
+                if runtime.sandbox is None and self._start_error is None:
+                    began = time.monotonic()
                     try:
-                        await self._runtime.astart()
+                        await runtime.astart()
                     except (SandboxError, OSError) as exc:
                         self._start_error = str(exc)[-1000:]
+                    self._timing["start_sec"] += time.monotonic() - began
             return self._start_error is None
 
-        async def run_command(self, command: str) -> str:
-            if not await self._ensure_started():
+        async def _call_tool(self, tool: agent_tools.Tool, args: dict[str, Any]) -> str:
+            runtime = self._runtime
+            if runtime is None:
+                return "error: no active episode"
+            try:
+                command, logged = tool.build(args)
+            except agent_tools.ToolError as exc:
+                return f"error: {exc}"
+            if not await self._start(runtime):
                 return f"error: the task environment failed to start: {self._start_error}"
-            left = self._runtime.agent_time_left()
+            left = runtime.agent_time_left()
             if left is not None and left <= 0:
                 return "error: the time limit for this task is exhausted; stop and summarise."
-            self._commands.append(command)
+            self._commands.append(logged)
+            began = time.monotonic()
             try:
-                result: ExecResult = await self._runtime.arun_command(command)
+                result = await runtime.arun_command(command)
             except (SandboxError, OSError) as exc:
                 return f"error: sandbox failure: {exc}"
-            return agent_tools.format_observation(result, cfg.agent.max_output_chars)
+            finally:
+                self._timing["tools_sec"] += time.monotonic() - began
+            return tool.render(result, cfg.agent.max_output_chars)
 
         async def get_reward(self) -> float:
             task, runtime = self._task, self._runtime
             if task is None or runtime is None:
                 return 0.0
             self._runtime = None
+            verdict = None
             try:
-                if not await self._ensure_started_for(runtime):
-                    verdict_reward, error = 0.0, self._start_error
-                    raw = None
-                else:
+                # The model may answer without calling a tool: grade an untouched environment.
+                if await self._start(runtime):
+                    began = time.monotonic()
                     verdict = await runtime.averify()
-                    verdict_reward, error, raw = verdict.reward, verdict.error, verdict.raw_reward
+                    self._timing["verify_sec"] = time.monotonic() - began
             finally:
                 try:
                     await runtime.aclose()
-                except Exception:  # noqa: BLE001 - never let cleanup kill a training step
+                except Exception:
                     runtime.close_in_background()
             flags = scan_commands(self._commands)
-            penalized = cfg.train.penalize_hacking and is_severe(flags)
-            reward = 0.0 if penalized else verdict_reward
-            _log({"task_id": task.id, "reward": reward, "verifier_reward": raw, "penalized": penalized,
-                  "commands": self._commands, "turns": len(self._commands), "flags": flags, "error": error,
+            if verdict is None:
+                from ..env.runtime import VerifyResult
+                verdict = VerifyResult(0.0, error=f"environment failed to start: {self._start_error}")
+            record = score(verdict, flags, cfg.reward.penalize_hacking)
+            _log({"task_id": task.id, "reward": record.final, "verifier_reward": record.verifier,
+                  "raw_reward": record.raw, "penalty": record.penalty, "penalized": record.penalized,
+                  "reasons": record.reasons, "commands": self._commands, "turns": len(self._commands),
+                  "flags": flags, "error": verdict.error, "stray_processes": verdict.stray_processes,
+                  "timing": {k: round(v, 2) for k, v in self._timing.items()},
                   "duration_sec": round(time.monotonic() - self._started_at, 1), "time": time.time()})
-            return reward
+            return record.final
 
-        async def _ensure_started_for(self, runtime: TaskRuntime) -> bool:
-            # The model may answer without ever calling a tool: grade an untouched environment.
-            if runtime.sandbox is None and self._start_error is None:
-                try:
-                    await runtime.astart()
-                except (SandboxError, OSError) as exc:
-                    self._start_error = str(exc)[-1000:]
-            return self._start_error is None
-
-    # Identical docstring => identical tool schema in training, warm-up and evaluation.
-    TerminalEnv.run_command.__doc__ = agent_tools.run_command.__doc__
+    for tool in agent_tools.get_tools(cfg.agent.tools):
+        setattr(TerminalEnv, tool.name, _tool_method(tool))
     return TerminalEnv

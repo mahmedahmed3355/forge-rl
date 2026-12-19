@@ -204,7 +204,7 @@ def test_openai_policy_against_local_server():
     seen = []
 
     class Handler(BaseHTTPRequestHandler):
-        def do_POST(self):  # noqa: N802
+        def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             seen.append(body)
             if len(body["messages"]) > 5000:

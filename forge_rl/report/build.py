@@ -19,10 +19,17 @@ from .charts import grouped_bars, line_chart
 
 TRAIN_KEYS = [
     ("reward", "Mean rollout reward", False),
+    ("reward_std", "Reward spread within a step (std)", False),
     ("frac_reward_zero_std", "Groups with no learning signal (all rollouts scored the same)", True),
-    ("kl", "KL divergence from the starting policy", False),
+    ("kl", "KL divergence from the starting policy (needs train.beta > 0)", False),
     ("entropy", "Policy entropy", False),
+    ("grad_norm", "Gradient norm", False),
     ("completions/mean_length", "Tokens per episode", False),
+    ("tools/call_frequency", "Tool calls per episode", False),
+]
+DIAG_KEYS = [
+    ("tokens_per_sec", "Training throughput (tokens / second)", False),
+    ("gpu_peak_memory_gb", "Peak GPU memory (GB)", False),
 ]
 
 
@@ -126,6 +133,22 @@ def _insights(data: dict[str, Any]) -> list[str]:
         if shifts:
             desc = ", ".join(f"`{name}` {b:.0%}→{a:.0%}" for name, b, a in shifts[:4])
             out.append(f"Biggest changes in which programs it runs (share of commands): {desc}.")
+        unseen = data.get("unseen_categories") or []
+        if unseen:
+            def unseen_rate(summary: dict[str, Any]) -> float:
+                rows = [r for r in summary["per_task"].values() if r["category"] in unseen]
+                return mean(r["pass_rate"] for r in rows) if rows else 0.0
+            out.append(f"Generalisation: on test categories never seen in training ({', '.join(unseen)}) pass@1 went "
+                       f"from {unseen_rate(base):.1%} to {unseen_rate(final):.1%}.")
+        bc, fc = base.get("cost") or {}, final.get("cost") or {}
+        if bc.get("completion_tokens_per_success") and fc.get("completion_tokens_per_success"):
+            out.append(f"Cost per solved attempt: {bc['completion_tokens_per_success']:.0f} → "
+                       f"{fc['completion_tokens_per_success']:.0f} generated tokens.")
+        gpu_hours = (data.get("training_cost") or {}).get("gpu_hours")
+        if gpu_hours:
+            out.append(f"Training used {gpu_hours:.2f} GPU-hours ({cmp_['delta_pass@1'] / gpu_hours:+.1%} pass@1 per GPU-hour).")
+        if final.get("penalized_episodes"):
+            out.append(f"{final['penalized_episodes']} evaluation episode(s) were zeroed by the security penalty.")
         if final.get("episodes_with_severe_flags"):
             out.append(f"Reward hacking: {final['episodes_with_severe_flags']} final-model episode(s) touched the "
                        "grader or the reference solution. Inspect them before trusting the score.")
@@ -163,7 +186,12 @@ def collect(run_dir: Path) -> dict[str, Any]:
     final = next((e for e in trained if e.get("label") == "final"), trained[-1] if trained else None)
     history = _log_history(run_dir)
     training = {key: _series(history, key) for key, _, _ in TRAIN_KEYS}
+    diagnostics = read_jsonl_dicts(run_dir / "grpo" / "diagnostics.jsonl")
+    training.update({key: _series(diagnostics, key) for key, _, _ in DIAG_KEYS})
     rollouts = read_jsonl_dicts(run_dir / "grpo" / "rollouts.jsonl")
+    runtime = next((e.get("train_runtime") for e in reversed(history) if "train_runtime" in e), None)
+    gpus = max(1, len(state.get("gpus") or []))
+    train_categories = set(state.get("train_categories") or [])
     data: dict[str, Any] = {
         "run": {k: state.get(k) for k in ("name", "model", "policy_base", "created_at", "gpus", "adapter")},
         "stages": state.get("stages", {}),
@@ -182,13 +210,49 @@ def collect(run_dir: Path) -> dict[str, Any]:
             "penalized": sum(1 for r in rollouts if r.get("penalized")),
             "flags": dict(Counter(f["rule"] for r in rollouts for f in r.get("flags", []))),
             "errors": sum(1 for r in rollouts if r.get("error")),
+            "latency": _latency(rollouts),
+            "reward_mix": _reward_mix(rollouts),
         },
+        "training_cost": {"train_runtime_sec": runtime, "gpus": gpus,
+                          "gpu_hours": round(runtime * gpus / 3600, 2) if runtime else None},
+        "train_categories": sorted(train_categories),
+        "unseen_categories": sorted(c for c in ((baseline or {}).get("by_category") or {})
+                                    if train_categories and c not in train_categories),
     }
     data["program_shift"] = _program_shift(baseline, final) if baseline and final else []
     if data["comparison"] and data["comparison"]["newly_solved"]:
         data["example"] = _example(run_dir, data["comparison"]["newly_solved"][0])
     data["insights"] = _insights(data)
     return data
+
+
+def _latency(rollouts: list[dict[str, Any]]) -> dict[str, float] | None:
+    """Mean seconds per training episode: container start, tool execution, grading, and the rest
+    (mostly generation and waiting for the other rollouts of the batch)."""
+    timed = [r for r in rollouts if r.get("timing")]
+    if not timed:
+        return None
+    parts = {key: mean(r["timing"].get(key, 0.0) for r in timed) for key in ("start_sec", "tools_sec", "verify_sec")}
+    wall = mean(r.get("duration_sec", 0.0) for r in timed)
+    parts["other_sec"] = max(0.0, wall - sum(parts.values()))
+    parts["episode_sec"] = wall
+    return {k: round(v, 2) for k, v in parts.items()}
+
+
+def _reward_mix(rollouts: list[dict[str, Any]], buckets: int = 4) -> list[dict[str, Any]]:
+    """Share of failed / partial / solved rollouts in each quarter of training."""
+    if not rollouts:
+        return []
+    size = max(1, -(-len(rollouts) // buckets))
+    mix = []
+    for i in range(0, len(rollouts), size):
+        chunk = rollouts[i:i + size]
+        rewards = [float(r.get("reward", 0.0)) for r in chunk]
+        mix.append({"episodes": f"{i + 1}-{i + len(chunk)}",
+                    "failed": sum(r <= 0 for r in rewards) / len(rewards),
+                    "partial": sum(0 < r < 1 for r in rewards) / len(rewards),
+                    "solved": sum(r >= 1 for r in rewards) / len(rewards)})
+    return mix
 
 
 def read_jsonl_dicts(path: Path) -> list[dict[str, Any]]:
@@ -262,7 +326,9 @@ def render_html(data: dict[str, Any]) -> str:
         if cats:
             before = [base["by_category"].get(c, {}).get("pass@1", 0.0) for c in cats]
             after = [final["by_category"].get(c, {}).get("pass@1", 0.0) for c in cats]
-            chart = grouped_bars(cats, [("Base model", "--series-1", before), ("Trained", "--series-2", after)],
+            unseen = set(data.get("unseen_categories") or [])
+            labels = [f"{c} (unseen)" if c in unseen else c for c in cats]
+            chart = grouped_bars(labels, [("Base model", "--series-1", before), ("Trained", "--series-2", after)],
                                  title="pass@1 by category")
             legend = ("<div class='legend'><span><i style='background:var(--series-1)'></i>Base model</span>"
                       "<span><i style='background:var(--series-2)'></i>Trained</span></div>")
@@ -294,7 +360,11 @@ def render_html(data: dict[str, Any]) -> str:
             f"<th>base</th><th>trained</th></tr>{term_rows}</table></div><div><h3>Programs it runs (share)</h3>"
             f"<table><tr><th>program</th><th>base</th><th>trained</th></tr>{shift_rows}</table></div></div>"
             f"<p class='muted'>Commands per episode: {base['mean_turns']:.1f} → {final['mean_turns']:.1f}. "
-            f"Tokens per episode: {base['mean_completion_tokens']:.0f} → {final['mean_completion_tokens']:.0f}.</p>"
+            f"Tokens per episode: {base['mean_completion_tokens']:.0f} → {final['mean_completion_tokens']:.0f}. "
+            + (f"Generated tokens per solved attempt: {base['cost']['completion_tokens_per_success']:.0f} → "
+               f"{final['cost']['completion_tokens_per_success']:.0f}." if (base.get('cost') or {}).get(
+                   'completion_tokens_per_success') and (final.get('cost') or {}).get('completion_tokens_per_success')
+               else "") + "</p>"
             "</section>")
 
     example = data.get("example")
@@ -310,7 +380,7 @@ def render_html(data: dict[str, Any]) -> str:
 
     training = data.get("training", {})
     charts = []
-    for key, title, percent in TRAIN_KEYS:
+    for key, title, percent in TRAIN_KEYS + DIAG_KEYS:
         points = training.get(key) or []
         if len(points) >= 2:
             charts.append(f"<h3>{_e(title)}</h3>" + line_chart([(key.split("/")[-1], "--series-1", points)],
@@ -323,9 +393,25 @@ def render_html(data: dict[str, Any]) -> str:
             roll_line = (f"<p class='muted'>{roll['episodes']} training episodes; mean reward "
                          f"{roll['mean_reward']:.3f}; {roll['penalized']} zeroed for tampering with the grader; "
                          f"{roll['errors']} with sandbox or verifier errors.</p>")
-        sections.append("<section><h2>Training health</h2>" + roll_line + "".join(charts) + "</section>")
+        extra = ""
+        latency = roll.get("latency")
+        if latency:
+            extra += ("<h3>Where an episode's time goes (seconds, mean)</h3><table><tr><th>container start</th>"
+                      "<th>tool execution</th><th>grading</th><th>generation &amp; waiting</th><th>total</th></tr>"
+                      f"<tr><td>{latency['start_sec']}</td><td>{latency['tools_sec']}</td><td>{latency['verify_sec']}</td>"
+                      f"<td>{latency['other_sec']}</td><td>{latency['episode_sec']}</td></tr></table>")
+        mix = roll.get("reward_mix") or []
+        if mix:
+            extra += ("<h3>Rollout outcomes over training</h3><table><tr><th>episodes</th><th>failed (0)</th>"
+                      "<th>partial</th><th>solved (1)</th></tr>" + "".join(
+                          f"<tr><td>{m['episodes']}</td><td>{m['failed']:.0%}</td><td>{m['partial']:.0%}</td>"
+                          f"<td>{m['solved']:.0%}</td></tr>" for m in mix) + "</table>")
+        cost = data.get("training_cost") or {}
+        if cost.get("gpu_hours"):
+            extra += f"<p class='muted'>Training time: {cost['gpu_hours']} GPU-hours on {cost['gpus']} GPU(s).</p>"
+        sections.append("<section><h2>Training health</h2>" + roll_line + extra + "".join(charts) + "</section>")
 
-    flags = Counter()
+    flags: Counter[str] = Counter()
     for summary in (base, final):
         if summary:
             flags.update(summary.get("hacking_flags", {}))
@@ -341,8 +427,9 @@ def render_html(data: dict[str, Any]) -> str:
         counts = val.get("counts", {})
         count_txt = "; ".join(f"{split}: {c.get('valid', 0)} valid, {c.get('invalid', 0)} invalid, "
                               f"{c.get('unverified', 0)} unverified" for split, c in counts.items())
-        rows = "".join(f"<tr><td>{_e(t['task_id'])}</td><td>{_e(t['split'])}</td><td>{_e(t['status'])}</td>"
-                       f"<td>{_e('; '.join(t.get('reasons') or t.get('warnings') or []))[:400]}</td></tr>" for t in bad)
+        bad_rows = "".join(f"<tr><td>{_e(t['task_id'])}</td><td>{_e(t['split'])}</td><td>{_e(t['status'])}</td>"
+                           f"<td>{_e('; '.join(t.get('reasons') or t.get('warnings') or []))[:400]}</td></tr>"
+                           for t in bad)
         calib = data.get("calibration") or {}
         calib_txt = ""
         if calib.get("enabled"):
@@ -355,8 +442,8 @@ def render_html(data: dict[str, Any]) -> str:
                         + (f" ({warm.get('examples')} trajectories from {_e(warm.get('source'))})" if warm.get('ran') else "")
                         + "</p>")
         sections.append(f"<section><h2>Data quality</h2><p>{_e(count_txt)}</p>{calib_txt}{warm_txt}"
-                        + ("<table><tr><th>task</th><th>split</th><th>status</th><th>why</th></tr>" + rows + "</table>"
-                           if rows else "<p>All tasks passed validation.</p>") + "</section>")
+                        + ("<table><tr><th>task</th><th>split</th><th>status</th><th>why</th></tr>" + bad_rows + "</table>"
+                           if bad_rows else "<p>All tasks passed validation.</p>") + "</section>")
 
     created = datetime.fromtimestamp(run.get("created_at") or 0).strftime("%Y-%m-%d %H:%M") if run.get("created_at") else ""
     tiles_html = "".join(f"<div class='tile'><div class='k'>{_e(k)}</div><div class='v'>{_e(v)}</div>"

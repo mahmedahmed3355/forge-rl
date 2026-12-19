@@ -19,6 +19,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--force", action="store_true")
     parser.add_argument("stages", nargs="+", choices=STAGES)
     args = parser.parse_args(argv)
+    from .cli import _exit_on_sigterm
+    _exit_on_sigterm()
     try:
         run = Run.open(args.project, args.run)
         run_stages_in_process(run, args.stages, Context(), force=args.force)

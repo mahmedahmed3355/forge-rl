@@ -49,6 +49,13 @@ class Task:
     verifier_timeout_sec: float = 600.0
     verifier_env: dict[str, str] = field(default_factory=dict)
     verifier_user: str | None = None
+    # Harbor verifier modes: "shared" runs the tests in the agent's container; "separate" copies only the
+    # declared `artifacts` out of it, stops it, and runs the tests in a fresh container.
+    verifier_mode: str = "shared"
+    artifacts: tuple[str, ...] = ()
+    verifier_image: str | None = None         # [verifier.environment].docker_image (tests bundled in it)
+    verifier_dockerfile_dir: Path | None = None  # tests/Dockerfile (tests bundled in the image)
+    verifier_hash: str = ""
     solution_env: dict[str, str] = field(default_factory=dict)
     # description
     name: str = ""
@@ -88,6 +95,21 @@ class Task:
             return self.docker_image
         slug = re.sub(r"[^a-z0-9_.-]+", "-", self.id.lower()).strip("-.") or "task"
         return f"forge-rl/{slug[:100]}:{self.environment_hash[:16]}"
+
+    @property
+    def verifier_bundles_tests(self) -> bool:
+        return self.verifier_mode == "separate" and (self.verifier_image is not None
+                                                     or self.verifier_dockerfile_dir is not None)
+
+    @property
+    def verifier_image_tag(self) -> str:
+        """Image for a separate verifier: its own image if the task defines one, else a fresh task image."""
+        if self.verifier_image:
+            return self.verifier_image
+        if self.verifier_dockerfile_dir is not None:
+            slug = re.sub(r"[^a-z0-9_.-]+", "-", self.id.lower()).strip("-.") or "task"
+            return f"forge-rl/{slug[:90]}-verifier:{self.verifier_hash[:16]}"
+        return self.image_tag
 
     def summary(self) -> dict[str, Any]:
         return {"id": self.id, "split": self.split, "category": self.category,

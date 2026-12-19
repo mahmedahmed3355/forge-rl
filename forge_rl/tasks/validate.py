@@ -17,10 +17,11 @@ import json
 import re
 import threading
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from ..config import ForgeConfig
 from ..env.docker import ImageCache, SandboxError
@@ -71,7 +72,7 @@ class TaskValidation:
         return data
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "TaskValidation":
+    def from_dict(cls, data: dict[str, Any]) -> TaskValidation:
         data = dict(data)
         data.pop("reasons", None)
         data.pop("warnings", None)
@@ -108,7 +109,7 @@ class ValidationReport:
         path.write_text(json.dumps(self.to_dict(), indent=2), encoding="utf-8")
 
     @classmethod
-    def load(cls, path: Path) -> "ValidationReport":
+    def load(cls, path: Path) -> ValidationReport:
         data = json.loads(path.read_text(encoding="utf-8"))
         return cls([TaskValidation.from_dict(t) for t in data["tasks"]], data.get("load_errors", []),
                     data.get("created_at", 0.0))
@@ -347,5 +348,5 @@ def validate_tasks(cfg: ForgeConfig, splits: tuple[str, ...] = ("train", "test")
     if cfg.validation.use_cache and docker:
         cache_path.parent.mkdir(parents=True, exist_ok=True)
         cache_path.write_text(json.dumps(cache, indent=1), encoding="utf-8")
-    errors = [{"path": str(e.path), "message": e.message} for e in load_errors]
-    return ValidationReport(results, errors)
+    unreadable = [{"path": str(e.path), "message": e.message} for e in load_errors]
+    return ValidationReport(results, unreadable)

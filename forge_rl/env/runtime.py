@@ -8,12 +8,17 @@ from __future__ import annotations
 import json
 import math
 import shlex
+import shutil
+import stat
+import tempfile
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from pathlib import Path
+from typing import Any
 
 from ..config import ForgeConfig
-from ..tasks.model import (REWARD_JSON, REWARD_TXT, SOLUTION_DIR, TESTS_DIR, Task)
+from ..tasks.model import REWARD_JSON, REWARD_TXT, SOLUTION_DIR, TESTS_DIR, Task
 from .docker import DockerSandbox, ExecResult, ImageCache, SandboxError
 
 
@@ -26,11 +31,13 @@ class VerifyResult:
     output: str = ""
     error: str | None = None
     duration_sec: float = 0.0
+    stray_processes: int = 0            # agent processes killed before the tests ran
 
     def to_dict(self) -> dict[str, Any]:
         return {"reward": self.reward, "raw_reward": self.raw_reward, "rewards": self.rewards,
                 "exit_code": self.exit_code, "output_tail": self.output[-4000:],
-                "error": self.error, "duration_sec": round(self.duration_sec, 2)}
+                "error": self.error, "duration_sec": round(self.duration_sec, 2),
+                "stray_processes": self.stray_processes}
 
 
 def parse_reward(json_text: str | None, txt_text: str | None) -> tuple[float | None, dict[str, float], str | None]:
@@ -65,6 +72,18 @@ def parse_reward(json_text: str | None, txt_text: str | None) -> tuple[float | N
 SandboxFactory = Callable[[Task, str, ForgeConfig], Any]
 
 
+def _sanitize(path: Path) -> None:
+    """Artifacts cross from the agent's container to the verifier's: drop links and special files,
+    clear setuid/setgid bits (like Harbor's tar 'data' filter)."""
+    items = [path] + (list(path.rglob("*")) if path.is_dir() and not path.is_symlink() else [])
+    for item in sorted(items, key=lambda p: len(p.parts), reverse=True):
+        if item.is_symlink() or not (item.is_file() or item.is_dir()):
+            item.unlink(missing_ok=True)
+        else:
+            mode = item.stat().st_mode
+            item.chmod(mode & ~(stat.S_ISUID | stat.S_ISGID))
+
+
 def docker_factory(task: Task, image: str, cfg: ForgeConfig) -> DockerSandbox:
     sb = cfg.sandbox
     network = "no-network" if sb.network == "none" else task.network
@@ -72,7 +91,8 @@ def docker_factory(task: Task, image: str, cfg: ForgeConfig) -> DockerSandbox:
         image, docker_bin=sb.docker_bin, cpus=task.cpus or sb.default_cpus,
         memory_mb=task.memory_mb or sb.default_memory_mb, pids_limit=sb.pids_limit,
         network=network, workdir=task.workdir, env=task.env, gpus=task.gpus,
-        user=task.agent_user or sb.default_user, name_hint=task.id)
+        user=task.agent_user or sb.default_user, name_hint=task.id, security=sb.security,
+        storage_mb=sb.storage_mb or None)
 
 
 class TaskRuntime:
@@ -105,11 +125,15 @@ class TaskRuntime:
 
     _VERIFY_PREP = f"rm -f {REWARD_TXT} {REWARD_JSON}; mkdir -p /logs/verifier; chmod 777 /logs/verifier"
 
+    def _should_kill_strays(self) -> bool:
+        keep = self.task.metadata.get("forge_keep_processes", False)
+        return self.cfg.sandbox.stop_agent_processes and not keep
+
     def _verify_command(self) -> str:
         return f"bash {TESTS_DIR}/test.sh"
 
     def _finish_verify(self, result: ExecResult, json_text: str | None, txt_text: str | None,
-                       started: float) -> VerifyResult:
+                       started: float, strays: int = 0) -> VerifyResult:
         raw, values, error = parse_reward(json_text, txt_text)
         if result.timed_out:
             error = f"verifier timed out after {int(self.task.verifier_timeout_sec)}s" + (
@@ -117,7 +141,7 @@ class TaskRuntime:
         reward = 0.0 if raw is None else min(1.0, max(0.0, raw))
         return VerifyResult(reward=reward, raw_reward=raw, rewards=values, exit_code=result.exit_code,
                             output=result.output[-20000:], error=error if raw is None or result.timed_out else None,
-                            duration_sec=time.monotonic() - started)
+                            duration_sec=time.monotonic() - started, stray_processes=strays)
 
     # --------------------------------------------------------------- sync
     def start(self) -> None:
@@ -126,6 +150,7 @@ class TaskRuntime:
         self.started_at = time.monotonic()
 
     def run_command(self, command: str) -> ExecResult:
+        """Agent-phase command (runs as the agent user, with the per-command and episode time limits)."""
         return self.sandbox.exec(command, timeout=self._command_timeout())
 
     def run_oracle(self) -> ExecResult:
@@ -135,8 +160,13 @@ class TaskRuntime:
                                  env=self.task.solution_env)
 
     def verify(self) -> VerifyResult:
+        if self.task.verifier_mode == "separate":
+            return self._verify_separate()
         started = time.monotonic()
+        strays = 0
         try:
+            if self._should_kill_strays() and hasattr(self.sandbox, "kill_strays"):
+                strays = self.sandbox.kill_strays()
             self.sandbox.exec(self._VERIFY_PREP, timeout=60, user="root")
             self.sandbox.copy_in(self.task.tests_dir, TESTS_DIR)
             result = self.sandbox.exec(self._verify_command(), timeout=self.task.verifier_timeout_sec,
@@ -146,6 +176,42 @@ class TaskRuntime:
         except (SandboxError, OSError) as exc:
             return VerifyResult(0.0, error=f"sandbox error during verification: {exc}",
                                 duration_sec=time.monotonic() - started)
+        return self._finish_verify(result, json_text, txt_text, started, strays)
+
+    # ------------------------------------------------------- separate mode
+    def _verify_separate(self) -> VerifyResult:
+        """Harbor "separate" verifier: copy out only the declared artifacts, stop the agent's container
+        (and every process in it), and grade in a fresh container the agent never touched."""
+        started = time.monotonic()
+        staging = Path(tempfile.mkdtemp(prefix="forge-artifacts-"))
+        verifier_box = None
+        try:
+            collected: list[tuple[Path, str]] = []
+            for index, source in enumerate((*self.task.artifacts, "/logs/artifacts")):
+                local = self.sandbox.copy_out(source, staging / str(index))
+                if local is not None and local.exists():
+                    _sanitize(local)
+                    collected.append((local, source))
+            self.close()
+            image = self.images.ensure_verifier(self.task)
+            verifier_box = self.factory(self.task, image, self.cfg)
+            verifier_box.start()
+            for local, source in collected:
+                verifier_box.copy_path_in(local, source)
+            verifier_box.exec(self._VERIFY_PREP, timeout=60, user="root")
+            if not self.task.verifier_bundles_tests:
+                verifier_box.copy_in(self.task.tests_dir, TESTS_DIR)
+            result = verifier_box.exec(self._verify_command(), timeout=self.task.verifier_timeout_sec,
+                                       env=self.task.verifier_env, user=self.task.verifier_user or "root")
+            json_text = verifier_box.read_file(REWARD_JSON)
+            txt_text = verifier_box.read_file(REWARD_TXT)
+        except (SandboxError, OSError) as exc:
+            return VerifyResult(0.0, error=f"sandbox error during separate verification: {exc}",
+                                duration_sec=time.monotonic() - started)
+        finally:
+            if verifier_box is not None:
+                verifier_box.stop()
+            shutil.rmtree(staging, ignore_errors=True)
         return self._finish_verify(result, json_text, txt_text, started)
 
     def close(self) -> None:
@@ -163,7 +229,7 @@ class TaskRuntime:
 
     # -------------------------------------------------------------- async
     async def astart(self) -> None:
-        import asyncio  # noqa: PLC0415
+        import asyncio
         image = await asyncio.to_thread(self._image)
         self.sandbox = self.factory(self.task, image, self.cfg)
         await self.sandbox.astart()
@@ -173,9 +239,14 @@ class TaskRuntime:
         return await self.sandbox.aexec(command, timeout=self._command_timeout())
 
     async def averify(self) -> VerifyResult:
-        import asyncio  # noqa: PLC0415
+        import asyncio
+        if self.task.verifier_mode == "separate":
+            return await asyncio.to_thread(self._verify_separate)
         started = time.monotonic()
+        strays = 0
         try:
+            if self._should_kill_strays() and hasattr(self.sandbox, "akill_strays"):
+                strays = await self.sandbox.akill_strays()
             await self.sandbox.aexec(self._VERIFY_PREP, timeout=60, user="root")
             await asyncio.to_thread(self.sandbox.copy_in, self.task.tests_dir, TESTS_DIR)
             result = await self.sandbox.aexec(self._verify_command(), timeout=self.task.verifier_timeout_sec,
@@ -185,7 +256,7 @@ class TaskRuntime:
         except (SandboxError, OSError) as exc:
             return VerifyResult(0.0, error=f"sandbox error during verification: {exc}",
                                 duration_sec=time.monotonic() - started)
-        return self._finish_verify(result, json_text, txt_text, started)
+        return self._finish_verify(result, json_text, txt_text, started, strays)
 
     async def aclose(self) -> None:
         if self.sandbox is not None:

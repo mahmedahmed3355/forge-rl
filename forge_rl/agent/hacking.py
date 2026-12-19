@@ -3,7 +3,7 @@
 RL optimises whatever the grader rewards, including loopholes. Tests are only
 copied into the container after the agent finishes, but an agent can still try
 to find or tamper with the grader. Severe flags zero the reward during training
-(`train.penalize_hacking`) and are listed in every report.
+(`reward.penalize_hacking`, see forge_rl/reward.py) and are listed in every report.
 """
 from __future__ import annotations
 

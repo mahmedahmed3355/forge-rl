@@ -28,6 +28,33 @@ class SandboxError(RuntimeError):
     pass
 
 
+# Capabilities kept by the "standard" profile: what package managers, file ownership changes and
+# killing your own processes need. Dropped versus Docker's defaults: NET_RAW (raw sockets / spoofing),
+# MKNOD (device nodes), SETFCAP (file capabilities), AUDIT_WRITE, SYS_CHROOT.
+STANDARD_CAPS = ("CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "KILL", "SETGID", "SETUID", "SETPCAP",
+                 "NET_BIND_SERVICE")
+AGENT_UID = "1000:1000"          # the unprivileged agent user of the "strict" profile
+AGENT_HOME = "/tmp/agent-home"
+
+# Kills every process except PID 1 (docker-init), the keep-alive loop and this script.
+# Run as root right before grading, so nothing the agent started can touch the verifier.
+_KILL_STRAYS = r"""
+keep=" 1 __KEEP__ $$ $PPID "
+killed=" "
+for round in 1 2 3; do
+  for d in /proc/[0-9]*; do
+    pid=${d#/proc/}
+    case "$keep" in *" $pid "*) continue;; esac
+    case "$killed" in *" $pid "*) continue;; esac
+    if [ -r "$d/stat" ] && kill -9 "$pid" 2>/dev/null; then killed="$killed$pid "; fi
+  done
+  sleep 0.2
+done
+set -- $killed
+echo "$#"
+"""
+
+
 @dataclass
 class ExecResult:
     exit_code: int
@@ -65,7 +92,8 @@ class DockerSandbox:
     def __init__(self, image: str, *, docker_bin: str = "docker", cpus: float | None = None,
                  memory_mb: int | None = None, pids_limit: int | None = 1024, network: str = "public",
                  workdir: str | None = None, env: dict[str, str] | None = None, gpus: int | None = None,
-                 user: str | None = None, name_hint: str = "task"):
+                 user: str | None = None, name_hint: str = "task", security: str = "standard",
+                 storage_mb: int | None = None):
         self.image = image
         self.docker = docker_bin
         self.cpus = cpus
@@ -75,7 +103,11 @@ class DockerSandbox:
         self.workdir = workdir
         self.env = dict(env or {})
         self.gpus = gpus
-        self.user = user
+        self.security = security
+        self.storage_mb = storage_mb
+        # strict: the agent never runs as root unless the task itself names a user.
+        self.user = user or (AGENT_UID if security == "strict" else None)
+        self.keep_pids: list[str] = []
         safe = "".join(c if c.isalnum() or c in "-_." else "-" for c in name_hint.lower())[:40]
         self.name = f"forge-{safe}-{uuid.uuid4().hex[:10]}"
         self.started = False
@@ -96,6 +128,12 @@ class DockerSandbox:
             argv += ["--pids-limit", str(self.pids_limit)]
         if self.gpus:
             argv += ["--gpus", str(self.gpus)]
+        if self.security in ("standard", "strict"):
+            argv += ["--cap-drop", "ALL", "--security-opt", "no-new-privileges"]
+            for cap in STANDARD_CAPS:
+                argv += ["--cap-add", cap]
+        if self.storage_mb:
+            argv += ["--storage-opt", f"size={int(self.storage_mb)}m"]
         if self.workdir:
             argv += ["-w", self.workdir]
         for key, value in self.env.items():
@@ -106,15 +144,34 @@ class DockerSandbox:
     def _exec_argv(self, command: str, timeout: float, user: str | None, env: dict[str, str] | None,
                    workdir: str | None) -> list[str]:
         argv = [self.docker, "exec", "-i"]
-        if user or self.user:
-            argv += ["-u", str(user or self.user)]
+        effective = user or self.user
+        if effective:
+            argv += ["-u", str(effective)]
+        if effective and effective not in ("root", "0") and self.security == "strict":
+            argv += ["-e", f"HOME={AGENT_HOME}"]
         if workdir:
             argv += ["-w", workdir]
         for key, value in (env or {}).items():
             argv += ["-e", f"{key}={value}"]
-        return argv + [self.name] + _wrap_timeout(command, timeout)
+        return [*argv, self.name, *_wrap_timeout(command, timeout)]
 
     _SETUP = "mkdir -p /logs/agent /logs/verifier /logs/artifacts && chmod 777 /logs /logs/agent /logs/verifier"
+
+    def _setup_command(self) -> str:
+        """Log dirs, plus (strict) a writable home and working directory for the agent user."""
+        steps = [self._SETUP]
+        if self.security == "strict" and self.user and self.user not in ("root", "0"):
+            owner = shlex.quote(self.user)
+            steps.append(f"mkdir -p {AGENT_HOME} && chown {owner} {AGENT_HOME} && chown -R {owner} \"$(pwd)\"")
+        return " && ".join(steps) + " && { cat /proc/1/task/1/children 2>/dev/null || true; }"
+
+    def _after_setup(self, result: ExecResult) -> None:
+        if result.exit_code != 0:
+            raise SandboxError(f"container setup failed: {result.output[-2000:]}")
+        self.keep_pids = [p for p in result.stdout.split() if p.isdigit()]
+
+    def _kill_strays_command(self) -> str:
+        return _KILL_STRAYS.replace("__KEEP__", " ".join(self.keep_pids))
 
     # ---------------------------------------------------------------- sync
     def start(self, timeout: float = 120) -> None:
@@ -122,9 +179,13 @@ class DockerSandbox:
         if proc.returncode != 0:
             raise SandboxError(f"docker run failed: {proc.stderr.strip()[-2000:]}")
         self.started = True
-        setup = self.exec(self._SETUP, timeout=60, user="root")
-        if setup.exit_code != 0:
-            raise SandboxError(f"container setup failed: {setup.output[-2000:]}")
+        self._after_setup(self.exec(self._setup_command(), timeout=300, user="root"))
+
+    def kill_strays(self) -> int:
+        """Kill every process the agent left behind; returns how many were killed."""
+        result = self.exec(self._kill_strays_command(), timeout=60, user="root")
+        last = result.stdout.strip().splitlines()[-1:] if result.stdout.strip() else []
+        return int(last[0]) if last and last[0].isdigit() else 0
 
     def exec(self, command: str, timeout: float = 120, user: str | None = None,
              env: dict[str, str] | None = None, workdir: str | None = None) -> ExecResult:
@@ -149,6 +210,26 @@ class DockerSandbox:
         if proc.returncode != 0:
             raise SandboxError(f"docker cp failed: {proc.stderr.strip()[-1000:]}")
         self.exec(f"chmod -R a+rX {shlex.quote(remote_dir)}", timeout=60, user="root")
+
+    def copy_out(self, remote_path: str, local_dir: Path, timeout: float = 300) -> Path | None:
+        """Copy a file or directory out of the container into local_dir; None if it does not exist."""
+        local_dir.mkdir(parents=True, exist_ok=True)
+        proc = subprocess.run([self.docker, "cp", f"{self.name}:{remote_path}", str(local_dir)],
+                              capture_output=True, text=True, timeout=timeout)
+        if proc.returncode != 0:
+            if "No such container:path" in proc.stderr or "Could not find the file" in proc.stderr:
+                return None
+            raise SandboxError(f"docker cp out failed: {proc.stderr.strip()[-500:]}")
+        return local_dir / Path(remote_path).name
+
+    def copy_path_in(self, local_path: Path, remote_path: str, timeout: float = 300) -> None:
+        """Copy one file or directory to exactly `remote_path` (parents are created)."""
+        parent = str(Path(remote_path).parent)
+        self.exec(f"mkdir -p {shlex.quote(parent)} && rm -rf {shlex.quote(remote_path)}", timeout=60, user="root")
+        proc = subprocess.run([self.docker, "cp", str(local_path), f"{self.name}:{remote_path}"],
+                              capture_output=True, text=True, timeout=timeout)
+        if proc.returncode != 0:
+            raise SandboxError(f"docker cp in failed: {proc.stderr.strip()[-500:]}")
 
     def read_file(self, remote_path: str, timeout: float = 60) -> str | None:
         quoted = shlex.quote(remote_path)
@@ -192,9 +273,12 @@ class DockerSandbox:
         if code != 0:
             raise SandboxError(f"docker run failed: {err.strip()[-2000:]}")
         self.started = True
-        setup = await self.aexec(self._SETUP, timeout=60, user="root")
-        if setup.exit_code != 0:
-            raise SandboxError(f"container setup failed: {setup.output[-2000:]}")
+        self._after_setup(await self.aexec(self._setup_command(), timeout=300, user="root"))
+
+    async def akill_strays(self) -> int:
+        result = await self.aexec(self._kill_strays_command(), timeout=60, user="root")
+        last = result.stdout.strip().splitlines()[-1:] if result.stdout.strip() else []
+        return int(last[0]) if last and last[0].isdigit() else 0
 
     async def aexec(self, command: str, timeout: float = 120, user: str | None = None,
                     env: dict[str, str] | None = None, workdir: str | None = None) -> ExecResult:
@@ -242,6 +326,23 @@ class ImageCache:
                 else:
                     self._pull(tag, task.build_timeout_sec)
             self._ready.add(tag)
+        return tag
+
+    def ensure_verifier(self, task) -> str:
+        """Image for a separate verifier container (built from tests/Dockerfile, pulled, or the task image)."""
+        tag = task.verifier_image_tag
+        if task.verifier_dockerfile_dir is None and not task.verifier_image:
+            return self.ensure(task)
+        if tag in self._ready:
+            return tag
+        with self._lock(tag):
+            if tag not in self._ready:
+                if not self.exists(tag):
+                    if task.verifier_dockerfile_dir is not None:
+                        self._build(task.verifier_dockerfile_dir, tag, task.build_timeout_sec)
+                    else:
+                        self._pull(tag, task.build_timeout_sec)
+                self._ready.add(tag)
         return tag
 
     def _build(self, context: Path, tag: str, timeout: float) -> None:

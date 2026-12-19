@@ -160,7 +160,7 @@ class ContextExceeded(RuntimeError):
 
 # --------------------------------------------------------------------- HF
 def _torch_dtype(name: str):
-    import torch  # noqa: PLC0415
+    import torch
     if name == "auto":
         if torch.cuda.is_available():
             return torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
@@ -172,14 +172,14 @@ class HFPolicy:
     def __init__(self, model_path: str, adapter_path: str | None = None, *, temperature: float = 0.7,
                  max_tokens: int = 2048, max_model_len: int = 32768, dtype: str = "auto",
                  chat_template_kwargs: dict[str, Any] | None = None):
-        import torch  # noqa: PLC0415
-        from transformers import AutoModelForCausalLM, AutoTokenizer  # noqa: PLC0415
+        import torch
+        from transformers import AutoModelForCausalLM, AutoTokenizer
         self.torch = torch
         self.tokenizer = AutoTokenizer.from_pretrained(model_path)
-        model = AutoModelForCausalLM.from_pretrained(
+        model: Any = AutoModelForCausalLM.from_pretrained(
             model_path, dtype=_torch_dtype(dtype), device_map="auto" if torch.cuda.is_available() else None)
         if adapter_path:
-            from peft import PeftModel  # noqa: PLC0415
+            from peft import PeftModel
             model = PeftModel.from_pretrained(model, adapter_path)
         self.model = model.eval()
         self.temperature = temperature
@@ -189,8 +189,9 @@ class HFPolicy:
         self.name = f"hf:{model_path}" + (f"+{adapter_path}" if adapter_path else "")
 
     def _one(self, conversation, tools) -> PolicyReply:
-        prefix = self.tokenizer.apply_chat_template(conversation, tools=tools, add_generation_prompt=True,
-                                                    tokenize=True, return_dict=True, **self.kwargs)["input_ids"]
+        encoded: Any = self.tokenizer.apply_chat_template(conversation, tools=tools, add_generation_prompt=True,
+                                                          tokenize=True, return_dict=True, **self.kwargs)
+        prefix: list[int] = list(encoded["input_ids"])
         if len(prefix) + 16 > self.max_model_len:
             return PolicyReply({"role": "assistant", "content": ""}, len(prefix), error="context_exceeded")
         budget = min(self.max_tokens, self.max_model_len - len(prefix))
@@ -203,7 +204,7 @@ class HFPolicy:
                                       temperature=self.temperature if sample else None,
                                       pad_token_id=self.tokenizer.pad_token_id or self.tokenizer.eos_token_id)
         ids = out[0, len(prefix):].tolist()
-        text = self.tokenizer.decode(ids, skip_special_tokens=True)
+        text = str(self.tokenizer.decode(ids, skip_special_tokens=True))
         return PolicyReply(_merge_parse(self.tokenizer, ids, prefix, tools, text), len(prefix), len(ids))
 
     def generate(self, conversations, tools):
@@ -221,8 +222,8 @@ class VLLMPolicy:
                  max_model_len: int = 32768, dtype: str = "auto", gpu_memory_utilization: float = 0.85,
                  chat_template_kwargs: dict[str, Any] | None = None, enable_lora: bool = False,
                  max_lora_rank: int = 64):
-        from transformers import AutoTokenizer  # noqa: PLC0415
-        from vllm import LLM  # noqa: PLC0415
+        from transformers import AutoTokenizer
+        from vllm import LLM
         self.tokenizer = AutoTokenizer.from_pretrained(model_path)
         kwargs: dict[str, Any] = dict(model=model_path, max_model_len=max_model_len,
                                       gpu_memory_utilization=gpu_memory_utilization, dtype=dtype)
@@ -243,19 +244,20 @@ class VLLMPolicy:
             self.lora_request = None
             self.name = f"vllm:{self.model_path}"
             return
-        from vllm.lora.request import LoRARequest  # noqa: PLC0415
+        from vllm.lora.request import LoRARequest
         self._lora_counter += 1
         self.lora_request = LoRARequest(f"adapter{self._lora_counter}", self._lora_counter, adapter_path)
         self.name = f"vllm:{self.model_path}+{adapter_path}"
 
     def generate(self, conversations, tools):
-        from vllm import SamplingParams  # noqa: PLC0415
-        from vllm.inputs import TokensPrompt  # noqa: PLC0415
+        from vllm import SamplingParams
+        from vllm.inputs import TokensPrompt
         replies: list[PolicyReply | None] = [None] * len(conversations)
         prompts, params, index = [], [], []
         for i, conversation in enumerate(conversations):
-            prefix = self.tokenizer.apply_chat_template(conversation, tools=tools, add_generation_prompt=True,
-                                                        tokenize=True, return_dict=True, **self.kwargs)["input_ids"]
+            encoded: Any = self.tokenizer.apply_chat_template(conversation, tools=tools, add_generation_prompt=True,
+                                                              tokenize=True, return_dict=True, **self.kwargs)
+            prefix: list[int] = list(encoded["input_ids"])
             if len(prefix) + 16 > self.max_model_len:
                 replies[i] = PolicyReply({"role": "assistant", "content": ""}, len(prefix), error="context_exceeded")
                 continue
@@ -265,7 +267,7 @@ class VLLMPolicy:
             index.append((i, list(prefix)))
         if prompts:
             outputs = self.llm.generate(prompts, params, lora_request=self.lora_request, use_tqdm=False)
-            for (i, prefix), output in zip(index, outputs):
+            for (i, prefix), output in zip(index, outputs, strict=False):
                 completion = output.outputs[0]
                 ids = list(completion.token_ids)
                 replies[i] = PolicyReply(_merge_parse(self.tokenizer, ids, prefix, tools, completion.text),
@@ -274,24 +276,24 @@ class VLLMPolicy:
 
     def close(self) -> None:
         try:
-            import gc  # noqa: PLC0415
+            import gc
 
-            import torch  # noqa: PLC0415
+            import torch
             del self.llm
             gc.collect()
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
 
 
 # ---------------------------------------------------------------- factory
 def vllm_available() -> bool:
     try:
-        import vllm  # noqa: F401, PLC0415
-        import torch  # noqa: PLC0415
+        import torch
+        import vllm  # noqa: F401
         return torch.cuda.is_available()
-    except Exception:  # noqa: BLE001
+    except Exception:
         return False
 
 

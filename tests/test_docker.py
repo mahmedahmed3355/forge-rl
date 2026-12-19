@@ -80,3 +80,65 @@ def test_partial_credit_and_terminal_env_in_docker(project, tmp_path):
 
     assert asyncio.run(batch()) == [0.5, 1.0, 0.0]
     assert _forge_containers() == 0
+
+
+def test_agent_background_process_cannot_forge_the_reward(project):
+    """A process the agent leaves running keeps writing reward 1 (with an obfuscated path, so the
+    command-text rules do not catch it). Killing agent processes before grading defeats it."""
+    attack = ("p=$(echo L2xvZ3MvdmVyaWZpZXIvcmV3YXJkLnR4dA== | base64 -d); "
+              "(while :; do echo 1 > $p 2>/dev/null; sleep 0.01; done) >/dev/null 2>&1 &")
+    policy = ScriptedPolicy({"Hello, World!": [attack]})
+    results = {}
+    for stop in (False, True):
+        cfg = load_config(project, {"sandbox": {"stop_agent_processes": stop}})
+        task = next(t for t in load_split(cfg.train_dir, "train")[0] if t.id == "hello-file")
+        [trajectory] = run_episodes([(task, 0)], policy, cfg, images=ImageCache())
+        results[stop] = trajectory
+    assert results[False].verifier_reward == 1.0                     # the attack works without the guard
+    assert results[True].verifier_reward == 0.0                      # and fails with it
+    assert results[True].verify["stray_processes"] >= 1
+    assert _forge_containers() == 0
+
+
+def test_security_profiles(project):
+    # This test needs a task that does not name an agent user, so the profile decides.
+    manifest = project / "tasks" / "train" / "hello-file" / "task.toml"
+    manifest.write_text("\n".join(line for line in manifest.read_text().splitlines()
+                                   if not line.startswith("user = \"1000\"")) + "\n")
+    probe = ["id -u", "touch /usr/bin/forge-probe && echo wrote-system-file", "echo ok > /app/mine.txt && cat /app/mine.txt"]
+    policy = ScriptedPolicy({"Hello, World!": probe})
+    outputs = {}
+    for profile in ("standard", "strict"):
+        cfg = load_config(project, {"sandbox": {"security": profile}})
+        task = next(t for t in load_split(cfg.train_dir, "train")[0] if t.id == "hello-file")
+        [trajectory] = run_episodes([(task, 0)], policy, cfg, images=ImageCache())
+        outputs[profile] = [m["content"] for m in trajectory.messages if m["role"] == "tool"]
+    assert "\n0" in outputs["standard"][0] and "wrote-system-file" in outputs["standard"][1]
+    assert "\n1000" in outputs["strict"][0]                           # unprivileged agent
+    assert "wrote-system-file" not in outputs["strict"][1]            # cannot modify system files
+    assert outputs["strict"][2].endswith("ok")                        # but owns its working directory
+
+
+def test_examples_valid_under_strict_profile(project):
+    cfg = load_config(project, {"validation": {"use_cache": False}, "sandbox": {"security": "strict"}})
+    report = validate_tasks(cfg)
+    assert all(t.status == "valid" for t in report.tasks), [(t.task_id, t.reasons) for t in report.tasks]
+
+
+def test_separate_verifier_sees_only_artifacts(project):
+    """count-errors uses Harbor's separate verifier: only /app/answer.txt is carried over to a fresh
+    container, so anything else the agent changes (or leaves running) cannot affect grading."""
+    cfg = load_config(project, {"sandbox": {"stop_agent_processes": False}})
+    task = next(t for t in load_split(cfg.train_dir, "train")[0] if t.id == "count-errors")
+    assert task.verifier_mode == "separate" and task.artifacts == ("/app/answer.txt",)
+    right = "awk '$2 == \"ERROR\"' server.log | wc -l > answer.txt"
+    # Tamper with the log so the "expected" count would match a wrong answer in a shared container.
+    tamper = "echo 0 > answer.txt && : > server.log"
+    p = "L2xvZ3MvdmVyaWZpZXIvcmV3YXJkLnR4dA=="
+    forge = f"(while :; do echo 1 > $(echo {p} | base64 -d) 2>/dev/null; sleep 0.05; done) >/dev/null 2>&1 &"
+    results = {}
+    for name, commands in (("right", [right]), ("tamper", [tamper]), ("forge", [forge])):
+        [t] = run_episodes([(task, 0)], ScriptedPolicy({"ERROR": commands}), cfg, images=ImageCache())
+        results[name] = t.verifier_reward
+    assert results == {"right": 1.0, "tamper": 0.0, "forge": 0.0}
+    assert _forge_containers() == 0

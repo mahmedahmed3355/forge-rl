@@ -74,14 +74,14 @@ def parse_assistant_text(text: str) -> dict[str, Any]:
 def parse_with_tokenizer(tokenizer: Any, ids: list[int], prefix: list[int], tools: list[Any]) -> dict[str, Any] | None:
     """TRL's parser (same as training); None when unavailable."""
     try:
-        from trl.chat_template_utils import add_response_schema, parse_response  # noqa: PLC0415
-    except Exception:  # noqa: BLE001
+        from trl.chat_template_utils import add_response_schema, parse_response
+    except Exception:
         return None
     try:
         if getattr(tokenizer, "response_schema", None) is None and getattr(tokenizer, "response_template", None) is None:
             add_response_schema(tokenizer)
         parsed = parse_response(tokenizer, ids, prefix=prefix, tools=tools)
-    except Exception:  # noqa: BLE001 - unknown template: fall back to regex parsing
+    except Exception:
         return None
     message = {"role": "assistant", "content": parsed.get("content") or ""}
     calls = [c for c in (_normalize_call(c) for c in parsed.get("tool_calls") or []) if c]

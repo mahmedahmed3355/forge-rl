@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import html
 import math
-from typing import Sequence
+from collections.abc import Sequence
 
 W, H = 640, 260
 PAD_L, PAD_R, PAD_T, PAD_B = 52, 96, 16, 42

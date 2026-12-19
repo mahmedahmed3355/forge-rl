@@ -133,6 +133,25 @@ def load_task(task_dir: str | Path, split: str) -> Task:
     if env_tbl.get("mcp_servers"):
         unsupported.append("task MCP servers are not supported yet")
 
+    verifier_env_tbl = verifier_tbl.get("environment") or {}
+    mode = verifier_tbl.get("environment_mode")
+    mode = str(mode).lower() if mode else ("separate" if verifier_env_tbl else "shared")
+    if mode not in ("shared", "separate"):
+        raise TaskFormatError(f"unknown [verifier].environment_mode {mode!r}")
+    artifacts: list[str] = []
+    for entry in data.get("artifacts") or []:
+        source = entry if isinstance(entry, str) else (entry or {}).get("source")
+        if isinstance(entry, dict) and entry.get("service") not in (None, "main"):
+            unsupported.append("artifacts from docker-compose services are not supported yet")
+        if not isinstance(source, str) or not source.startswith("/") or ".." in Path(source).parts:
+            raise TaskFormatError(f"artifact source must be an absolute container path, got {source!r}")
+        artifacts.append(source)
+    tests_dir = path / "tests"
+    verifier_dockerfile = tests_dir if mode == "separate" and (tests_dir / "Dockerfile").is_file() else None
+    verifier_image = verifier_env_tbl.get("docker_image") if mode == "separate" else None
+    if mode == "separate" and not artifacts:
+        unsupported.append("separate verifier without [[artifacts]]: the tests would see none of the agent's work")
+
     memory_mb = _size_to_mb(env_tbl.get("memory_mb", env_tbl.get("memory")))
     cpus = env_tbl.get("cpus")
     agent_timeout = agent_tbl.get("timeout_sec")
@@ -156,6 +175,11 @@ def load_task(task_dir: str | Path, split: str) -> Task:
         verifier_timeout_sec=float(verifier_tbl.get("timeout_sec", 600.0)),
         verifier_env=resolve_env(verifier_tbl.get("env")),
         verifier_user=str(verifier_tbl["user"]) if verifier_tbl.get("user") is not None else None,
+        verifier_mode=mode,
+        artifacts=tuple(artifacts),
+        verifier_image=str(verifier_image) if verifier_image else None,
+        verifier_dockerfile_dir=verifier_dockerfile,
+        verifier_hash=hash_tree(tests_dir) if verifier_dockerfile else "",
         solution_env=resolve_env(solution_tbl.get("env")),
         name=name,
         category=category,

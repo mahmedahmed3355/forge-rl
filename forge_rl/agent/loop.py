@@ -11,17 +11,20 @@ from __future__ import annotations
 import json
 import time
 from collections import deque
+from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from ..config import ForgeConfig
 from ..env.docker import ImageCache, SandboxError
 from ..env.runtime import SandboxFactory, TaskRuntime, VerifyResult
+from ..reward import score
 from ..tasks.model import Task
 from .hacking import scan_commands
-from .tools import TOOL_NAME, build_messages, format_observation, tool_schema
+from .policies import PolicyReply
+from .tools import ToolError, build_messages, prepare_call, tool_schemas
 
 DONE = "done"                    # the model stopped calling tools
 MAX_TURNS = "max_turns"
@@ -42,8 +45,11 @@ class Trajectory:
     commands: list[str]
     turns: int
     termination: str
-    reward: float
+    reward: float                      # final reward (after the shared reward policy)
     success: bool
+    verifier_reward: float = 0.0       # what the tests gave, clamped to [0, 1]
+    penalty: float = 0.0
+    reward_reasons: list[str] = field(default_factory=list)
     verify: dict[str, Any] = field(default_factory=dict)
     flags: list[dict[str, str]] = field(default_factory=list)
     prompt_tokens: int = 0
@@ -55,8 +61,9 @@ class Trajectory:
         return asdict(self)
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "Trajectory":
-        return cls(**data)
+    def from_dict(cls, data: dict[str, Any]) -> Trajectory:
+        known = {f for f in cls.__dataclass_fields__}
+        return cls(**{k: v for k, v in data.items() if k in known})
 
 
 def write_jsonl(path: Path, trajectories: list[Trajectory]) -> None:
@@ -106,26 +113,25 @@ class _Episode:
             return
         self.turns += 1
         for call in calls:
-            fn = call.get("function", {})
-            name, args = fn.get("name"), fn.get("arguments") or {}
-            if name != TOOL_NAME:
-                content = json.dumps({"error": f"Tool {name} not found."})
-            elif not isinstance(args.get("command"), str):
-                content = json.dumps({"error": "run_command needs a string argument 'command'."})
-            else:
-                left = self.runtime.agent_time_left()
-                if left is not None and left <= 0:
-                    self.finish(AGENT_TIMEOUT)
-                    return
-                command = args["command"]
-                self.commands.append(command)
-                try:
-                    result = self.runtime.run_command(command)
-                except (SandboxError, OSError) as exc:
-                    self.finish(SANDBOX_ERROR, str(exc)[-2000:])
-                    return
-                content = format_observation(result, self.cfg.agent.max_output_chars)
-            self.messages.append({"role": "tool", "name": name or "unknown", "content": content})
+            name = (call.get("function") or {}).get("name") if isinstance(call, dict) else None
+            try:
+                tool, command, logged = prepare_call(call, self.cfg.agent.tools)
+            except ToolError as exc:
+                self.messages.append({"role": "tool", "name": name or "unknown",
+                                      "content": json.dumps({"error": str(exc)})})
+                continue
+            left = self.runtime.agent_time_left()
+            if left is not None and left <= 0:
+                self.finish(AGENT_TIMEOUT)
+                return
+            self.commands.append(logged)
+            try:
+                result = self.runtime.run_command(command)
+            except (SandboxError, OSError) as exc:
+                self.finish(SANDBOX_ERROR, str(exc)[-2000:])
+                return
+            self.messages.append({"role": "tool", "name": tool.name,
+                                  "content": tool.render(result, self.cfg.agent.max_output_chars)})
 
     def grade(self) -> VerifyResult:
         try:
@@ -136,14 +142,38 @@ class _Episode:
             self.runtime.close()
 
     def to_trajectory(self, verdict: VerifyResult, policy_name: str, threshold: float) -> Trajectory:
+        flags = scan_commands(self.commands)
+        record = score(verdict, flags, self.cfg.reward.penalize_hacking)
         return Trajectory(
             task_id=self.task.id, split=self.task.split, category=self.task.category, attempt=self.attempt,
             policy=policy_name, messages=self.messages, commands=self.commands, turns=self.turns,
-            termination=self.termination or DONE, reward=verdict.reward,
-            success=verdict.reward >= threshold - 1e-9, verify=verdict.to_dict(),
-            flags=scan_commands(self.commands), prompt_tokens=self.prompt_tokens,
+            termination=self.termination or DONE, reward=record.final,
+            success=record.final >= threshold - 1e-9, verifier_reward=record.verifier,
+            penalty=record.penalty, reward_reasons=record.reasons, verify=verdict.to_dict(),
+            flags=flags, prompt_tokens=self.prompt_tokens,
             completion_tokens=self.completion_tokens, duration_sec=round(time.monotonic() - self.started, 2),
             error=self.error)
+
+
+def generate_safely(policy: Any, conversations: list[list[dict[str, Any]]], tools: list[dict[str, Any]],
+                    retries: int = 2, backoff: float = 2.0) -> list[PolicyReply]:
+    """One reply per conversation, always. A backend that crashes is retried; one that returns the wrong
+    number of replies or keeps failing turns into per-episode policy errors instead of a lost batch."""
+    error = "unknown policy failure"
+    for attempt in range(retries + 1):
+        try:
+            replies = list(policy.generate(conversations, tools))
+        except Exception as exc:
+            error = f"{type(exc).__name__}: {exc}"[:2000]
+            if attempt < retries:
+                time.sleep(backoff * (attempt + 1))
+            continue
+        if len(replies) != len(conversations):
+            error = f"policy returned {len(replies)} replies for {len(conversations)} conversations"
+            break
+        return [r if r is not None else PolicyReply({"role": "assistant", "content": ""}, error="policy returned no reply")
+                for r in replies]
+    return [PolicyReply({"role": "assistant", "content": ""}, error=error) for _ in conversations]
 
 
 def run_episodes(jobs: list[tuple[Task, int]], policy: Any, cfg: ForgeConfig, *,
@@ -151,15 +181,18 @@ def run_episodes(jobs: list[tuple[Task, int]], policy: Any, cfg: ForgeConfig, *,
                  on_done: Callable[[Trajectory], None] | None = None) -> list[Trajectory]:
     """Run (task, attempt) jobs to completion and return their graded trajectories."""
     images = images or ImageCache(cfg.sandbox.docker_bin)
-    tools = [tool_schema()]
+    tools = tool_schemas(cfg.agent.tools)
     limit = max(1, cfg.sandbox.max_concurrency)
     threshold = cfg.eval.success_threshold
     queue = deque(jobs)
     active: list[_Episode] = []
     grading: list[tuple[_Episode, Future]] = []
     results: list[Trajectory] = []
+    created: list[_Episode] = []
 
-    with ThreadPoolExecutor(max_workers=limit) as pool, ThreadPoolExecutor(max_workers=limit) as graders:
+    pool = ThreadPoolExecutor(max_workers=limit)
+    graders = ThreadPoolExecutor(max_workers=limit)
+    try:
         def retire(episode: _Episode) -> None:
             grading.append((episode, graders.submit(episode.grade)))
 
@@ -176,10 +209,11 @@ def run_episodes(jobs: list[tuple[Task, int]], policy: Any, cfg: ForgeConfig, *,
             grading[:] = still
 
         while queue or active:
-            fresh = []
+            fresh: list[_Episode] = []
             while queue and len(active) + len(fresh) < limit:
                 task, attempt = queue.popleft()
                 fresh.append(_Episode(task, attempt, cfg, images, sandbox_factory))
+                created.append(fresh[-1])
             list(pool.map(lambda e: e.start(), fresh))
             for episode in fresh:
                 (retire if episode.termination else active.append)(episode)
@@ -187,9 +221,9 @@ def run_episodes(jobs: list[tuple[Task, int]], policy: Any, cfg: ForgeConfig, *,
                 collect(block=False)
                 continue
 
-            replies = policy.generate([e.messages for e in active], tools)
+            replies = generate_safely(policy, [e.messages for e in active], tools)
             runnable: list[tuple[_Episode, list]] = []
-            for episode, reply in zip(active, replies):
+            for episode, reply in zip(active, replies, strict=False):
                 episode.prompt_tokens += reply.prompt_tokens
                 episode.completion_tokens += reply.completion_tokens
                 if reply.error:
@@ -217,6 +251,14 @@ def run_episodes(jobs: list[tuple[Task, int]], policy: Any, cfg: ForgeConfig, *,
             active = remaining
             collect(block=False)
         collect(block=True)
+    finally:
+        # Interrupted (Ctrl-C, SIGTERM, a crash): no container may outlive the loop.
+        for _, future in grading:
+            future.cancel()
+        graders.shutdown(wait=True)         # running gradings close their own containers
+        for episode in created:
+            episode.runtime.close_in_background()
+        pool.shutdown(wait=True)
     order = {(task.id, attempt): i for i, (task, attempt) in enumerate(jobs)}
     results.sort(key=lambda t: order.get((t.task_id, t.attempt), 0))
     return results

@@ -17,7 +17,7 @@ from typing import Any
 
 from ..agent.hacking import is_severe
 from ..agent.loop import Trajectory
-from ..agent.tools import tool_schema
+from ..agent.tools import tool_schemas
 from ..config import ForgeConfig
 
 
@@ -33,8 +33,9 @@ def select_examples(trajectories: list[Trajectory], max_per_task: int = 2) -> li
     return [t for bucket in chosen.values() for t in bucket]
 
 
-def to_sft_rows(trajectories: list[Trajectory], chat_template_kwargs: dict[str, Any]) -> list[dict[str, Any]]:
-    tools = json.dumps([tool_schema()])
+def to_sft_rows(trajectories: list[Trajectory], chat_template_kwargs: dict[str, Any],
+                tool_names: list[str] | None = None) -> list[dict[str, Any]]:
+    tools = json.dumps(tool_schemas(tool_names))
     rows = []
     for t in trajectories:
         messages = []
@@ -56,9 +57,9 @@ def to_sft_rows(trajectories: list[Trajectory], chat_template_kwargs: dict[str, 
 def run_sft(cfg: ForgeConfig, rows: list[dict[str, Any]], model_path: str, output_dir: Path, log=print) -> Path:
     """Train a LoRA adapter with TRL's SFTTrainer; returns the adapter directory."""
     try:
-        from datasets import Dataset  # noqa: PLC0415
-        from peft import LoraConfig  # noqa: PLC0415
-        from trl import SFTConfig, SFTTrainer  # noqa: PLC0415
+        from datasets import Dataset
+        from peft import LoraConfig
+        from trl import SFTConfig, SFTTrainer
     except ImportError as exc:
         raise RuntimeError("Warm-up needs the extras: pip install 'terminal-forge-rl[train]'") from exc
     if not rows:
@@ -71,7 +72,7 @@ def run_sft(cfg: ForgeConfig, rows: list[dict[str, Any]], model_path: str, outpu
     names = {f.name for f in dataclasses.fields(SFTConfig)}
 
     def make_args(assistant_only: bool) -> Any:
-        values = dict(output_dir=str(output_dir), num_train_epochs=w.epochs, learning_rate=w.learning_rate,
+        values: dict[str, Any] = dict(output_dir=str(output_dir), num_train_epochs=w.epochs, learning_rate=w.learning_rate,
                       per_device_train_batch_size=w.batch_size,
                       gradient_accumulation_steps=w.gradient_accumulation_steps, max_length=w.max_length,
                       assistant_only_loss=assistant_only, gradient_checkpointing=True, logging_steps=1,
@@ -99,9 +100,9 @@ def run_sft(cfg: ForgeConfig, rows: list[dict[str, Any]], model_path: str, outpu
 
 def merge_adapter(base_model: str, adapter: Path, output: Path) -> Path:
     """Fold a LoRA adapter into the base weights (GRPO then trains a fresh LoRA on top)."""
-    from peft import PeftModel  # noqa: PLC0415
-    from transformers import AutoModelForCausalLM, AutoTokenizer  # noqa: PLC0415
-    import torch  # noqa: PLC0415
+    import torch
+    from peft import PeftModel
+    from transformers import AutoModelForCausalLM, AutoTokenizer
     model = AutoModelForCausalLM.from_pretrained(base_model, dtype=torch.bfloat16 if _bf16() else torch.float32)
     merged = PeftModel.from_pretrained(model, str(adapter)).merge_and_unload()
     output.mkdir(parents=True, exist_ok=True)
@@ -114,17 +115,17 @@ def merge_adapter(base_model: str, adapter: Path, output: Path) -> Path:
 
 def _bf16() -> bool:
     try:
-        import torch  # noqa: PLC0415
+        import torch
         return torch.cuda.is_available() and torch.cuda.is_bf16_supported()
-    except Exception:  # noqa: BLE001
+    except Exception:
         return False
 
 
 def _free() -> None:
     gc.collect()
     try:
-        import torch  # noqa: PLC0415
+        import torch
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass

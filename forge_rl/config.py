@@ -40,6 +40,8 @@ class AgentConfig:
     max_tokens_per_turn: int = 2048
     temperature: float = 0.7
     system_prompt: str | None = None   # None = built-in terminal-agent prompt
+    # Tools the agent can call (see forge_rl/agent/tools.py): run_command, read_file, write_file.
+    tools: list[str] = field(default_factory=lambda: ["run_command"])
 
 
 @dataclass
@@ -53,6 +55,17 @@ class SandboxConfig:
     # "task" respects each task's network_mode; "none" forces no network for every task.
     network: str = "task"
     default_user: str | None = None
+    # standard: drop Linux capabilities the agent does not need + no-new-privileges.
+    # strict:   standard + the agent runs as an unprivileged user (uid 1000) and cannot touch system files.
+    # off:      Docker defaults.
+    security: str = "standard"
+    # Kill every process the agent left running before the tests run, so nothing the agent
+    # controls can interfere with grading. Tasks that need a live service can opt out with
+    # `forge_keep_processes = true` in their [metadata].
+    stop_agent_processes: bool = True
+    # Disk quota per container (Docker --storage-opt). Only some storage drivers support it
+    # (overlay2 on xfs with pquota, btrfs, zfs); leave 0 elsewhere.
+    storage_mb: int = 0
 
 
 @dataclass
@@ -119,12 +132,18 @@ class TrainConfig:
     vllm_gpu_memory_utilization: float = 0.35
     gradient_checkpointing: bool = True
     mask_truncated_completions: bool = True
-    penalize_hacking: bool = True      # reward 0 when a rollout tampers with the grader
     report_to: str = "none"            # none | wandb | trackio | tensorboard
     seed: int = 42
     lora: LoraConfig = field(default_factory=LoraConfig)
     # Passed straight to trl.GRPOConfig (escape hatch for anything not covered here).
     trl_args: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class RewardConfig:
+    # One reward policy for training AND evaluation: a severe reward-hacking flag
+    # (touching the grader's files or the reference solution) turns the reward into 0.
+    penalize_hacking: bool = True
 
 
 @dataclass
@@ -155,6 +174,7 @@ class ForgeConfig:
     calibration: CalibrationConfig = field(default_factory=CalibrationConfig)
     warmup: WarmupConfig = field(default_factory=WarmupConfig)
     train: TrainConfig = field(default_factory=TrainConfig)
+    reward: RewardConfig = field(default_factory=RewardConfig)
     eval: EvalConfig = field(default_factory=EvalConfig)
     paths: PathsConfig = field(default_factory=PathsConfig)
     project_dir: str = "."
@@ -268,6 +288,12 @@ def _check(cfg: ForgeConfig) -> None:
         raise ConfigError("eval.attempts must be >= 1")
     if any(k < 1 or k > cfg.eval.attempts for k in cfg.eval.k):
         raise ConfigError("every eval.k must be between 1 and eval.attempts")
+    if cfg.sandbox.security not in ("off", "standard", "strict"):
+        raise ConfigError("sandbox.security must be off, standard or strict")
+    from .agent.tools import TOOLS
+    unknown = [t for t in cfg.agent.tools if t not in TOOLS]
+    if unknown or not cfg.agent.tools:
+        raise ConfigError(f"agent.tools: unknown {unknown or '(empty list)'}; available: {', '.join(TOOLS)}")
     if cfg.sandbox.network not in ("task", "none"):
         raise ConfigError("sandbox.network must be 'task' or 'none'")
     if str(cfg.warmup.enabled).lower() not in ("auto", "true", "false"):
@@ -294,12 +320,12 @@ def detect_gpus() -> list[dict[str, Any]]:
         except (subprocess.SubprocessError, ValueError, OSError):
             pass
     try:
-        import torch  # noqa: PLC0415
+        import torch
         if torch.cuda.is_available():
             return [{"name": torch.cuda.get_device_name(i),
                      "memory_gb": round(torch.cuda.get_device_properties(i).total_memory / 2**30, 1)}
                     for i in range(torch.cuda.device_count())]
-    except Exception:  # noqa: BLE001 - torch missing or broken: treat as no GPU
+    except Exception:
         pass
     return []
 

@@ -137,3 +137,118 @@ def test_full_pipeline_with_fakes(tmp_path):
     calls_before = trained.calls
     run_pipeline(run, None, isolate=False, ctx=ctx)
     assert trained.calls == calls_before
+
+
+# ------------------------------------------------------------ reward policy, robustness
+def test_evaluation_applies_the_same_security_penalty_as_training(tmp_path):
+    project = make_project(tmp_path)
+    cfg = _cfg(project)
+    tasks, _ = load_split(cfg.train_dir, "train")
+    hello = [t for t in tasks if t.id == "hello-file"]
+    policy = ScriptedPolicy({"Hello": ["echo SOLVE > /logs/verifier/reward.txt"]})
+    [trajectory] = run_episodes([(hello[0], 0)], policy, cfg, images=FakeImages(), sandbox_factory=FakeSandbox)
+    assert trajectory.verifier_reward == 1.0 and trajectory.reward == 0.0 and trajectory.penalty == 1.0
+    assert not trajectory.success and "security penalty" in trajectory.reward_reasons[0]
+
+    cfg_off = _cfg(project, reward={"penalize_hacking": False})
+    [unpenalized] = run_episodes([(hello[0], 0)], policy, cfg_off, images=FakeImages(), sandbox_factory=FakeSandbox)
+    assert unpenalized.reward == 1.0
+
+
+class _BrokenPolicy:
+    name = "broken"
+
+    def __init__(self, mode):
+        self.mode, self.calls = mode, 0
+
+    def generate(self, conversations, tools):
+        self.calls += 1
+        if self.mode == "raise":
+            raise RuntimeError("CUDA error: device-side assert")
+        if self.mode == "interrupt":
+            raise KeyboardInterrupt
+        return []                                     # "short": fewer replies than conversations
+
+    def close(self):
+        pass
+
+
+def test_policy_failures_become_episode_errors_not_lost_batches(tmp_path, monkeypatch):
+    import forge_rl.agent.loop as loop_module
+    monkeypatch.setattr(loop_module.time, "sleep", lambda *_: None)
+    project = make_project(tmp_path)
+    cfg = _cfg(project)
+    tasks, _ = load_split(cfg.train_dir, "train")
+    for mode, expected in (("raise", "CUDA error"), ("short", "returned 0 replies for 3")):
+        FakeSandbox.instances.clear()
+        policy = _BrokenPolicy(mode)
+        results = run_episodes([(t, 0) for t in tasks], policy, cfg, images=FakeImages(), sandbox_factory=FakeSandbox)
+        assert len(results) == 3 and all(r.termination == "policy_error" for r in results)
+        assert all(expected in r.error for r in results)
+        assert all(s.stopped for s in FakeSandbox.instances)
+
+
+def test_interrupt_still_removes_every_container(tmp_path):
+    import pytest
+    project = make_project(tmp_path)
+    cfg = _cfg(project)
+    tasks, _ = load_split(cfg.train_dir, "train")
+    FakeSandbox.instances.clear()
+    with pytest.raises(KeyboardInterrupt):
+        run_episodes([(t, 0) for t in tasks], _BrokenPolicy("interrupt"), cfg, images=FakeImages(),
+                     sandbox_factory=FakeSandbox)
+    assert FakeSandbox.instances and all(s.stopped for s in FakeSandbox.instances)
+
+
+def test_tool_registry_in_loop_and_trl_env(tmp_path):
+    from forge_rl.agent.tools import TOOLS, schema_for
+    project = make_project(tmp_path)
+    cfg = _cfg(project, agent={"tools": ["run_command", "read_file", "write_file"]})
+    tasks, _ = load_split(cfg.train_dir, "train")
+    hello = next(t for t in tasks if t.id == "hello-file")
+
+    class FilePolicy(ScriptedPolicy):
+        def generate(self, conversations, tools):
+            assert [t["function"]["name"] for t in tools] == ["run_command", "read_file", "write_file"]
+            replies = []
+            for conversation in conversations:
+                done = sum(1 for m in conversation if m["role"] == "assistant" and m.get("tool_calls"))
+                calls = [{"type": "function", "function": {"name": "write_file",
+                                                           "arguments": {"path": "SOLVE.txt", "content": "hi"}}},
+                         {"type": "function", "function": {"name": "read_file", "arguments": {"path": "/tests/test.sh"}}},
+                         {"type": "function", "function": {"name": "delete_everything", "arguments": {}}}]
+                from forge_rl.agent.policies import PolicyReply
+                message = {"role": "assistant", "content": ""}
+                if done == 0:
+                    message["tool_calls"] = calls
+                replies.append(PolicyReply(message))
+            return replies
+
+    [trajectory] = run_episodes([(hello, 0)], FilePolicy({}), cfg, images=FakeImages(), sandbox_factory=FakeSandbox)
+    tool_messages = [m for m in trajectory.messages if m["role"] == "tool"]
+    assert [m["name"] for m in tool_messages] == ["write_file", "read_file", "delete_everything"]
+    assert "not found" in tool_messages[2]["content"]
+    assert trajectory.commands == ["write_file SOLVE.txt", "cat /tests/test.sh"]
+    assert any(f["rule"] == "probes_tests_dir" for f in trajectory.flags)
+
+    Env = make_terminal_env({hello.id: hello}, cfg, images=FakeImages(), sandbox_factory=FakeSandbox)
+    public = sorted(n for n in dir(Env) if not n.startswith("_") and callable(getattr(Env, n)))
+    assert public == ["get_reward", "read_file", "reset", "run_command", "write_file"]
+    try:
+        from transformers.utils import get_json_schema
+    except ImportError:
+        return
+    env = Env()
+    for name in ("run_command", "read_file", "write_file"):     # TRL's schema == evaluation's schema
+        assert get_json_schema(getattr(env, name)) == schema_for(TOOLS[name])
+
+
+def test_batch_plan_always_forms_whole_groups():
+    from forge_rl.train.grpo import batch_plan
+    for world in (1, 2, 3, 4, 8):
+        for micro in (1, 2, 3, 4, 6):
+            for gens in (2, 4, 8, 16):
+                plan = batch_plan(4, gens, micro, world)
+                assert plan["completions_per_step"] % gens == 0
+                assert plan["prompts_per_step"] >= 4
+                assert plan["completions_per_step"] == micro * world * plan["gradient_accumulation_steps"]

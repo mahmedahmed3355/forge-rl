@@ -26,6 +26,7 @@ run that is already in progress.
 | `max_tokens_per_turn` | `2048` | Generation limit per assistant turn (evaluation / warm-up). |
 | `temperature` | `0.7` | Sampling temperature for training rollouts and calibration. |
 | `system_prompt` | `null` | Replace the built-in terminal-agent prompt. |
+| `tools` | `[run_command]` | Tools the agent may call: `run_command`, `read_file`, `write_file`. The same list is used in warm-up, training and evaluation. New tools are added in `forge_rl/agent/tools.py` (one schema function + one builder). |
 
 ## sandbox
 
@@ -36,6 +37,9 @@ run that is already in progress.
 | `pids_limit` | `1024` | Process limit per container. |
 | `network` | `task` | `task` respects each task's `network_mode`; `none` cuts the network for every task. Many Terminal-Bench test scripts download `uv`/`pytest` and need the network. |
 | `default_user` | `null` | User for agent commands when the task does not set `[agent].user`. |
+| `security` | `standard` | `standard`: drop the Linux capabilities an agent does not need (keeps CHOWN, DAC_OVERRIDE, FOWNER, FSETID, KILL, SETGID, SETUID, SETPCAP, NET_BIND_SERVICE) and set `no-new-privileges`. `strict`: also run the agent as uid 1000 when the task names no user, so it cannot modify system files or the tools the tests use. `off`: Docker defaults. |
+| `stop_agent_processes` | `true` | Before grading in the agent's container, kill every process the agent left running, so nothing it controls can rewrite files or the reward while the tests run. A task that needs a live service opts out with `forge_keep_processes = true` in `[metadata]`. |
+| `storage_mb` | `0` | Disk quota per container (`--storage-opt size=`); only works on storage drivers that support quotas (overlay2 on xfs with pquota, btrfs, zfs). |
 | `docker_bin` | `docker` | Docker CLI to call (`podman` works for most tasks). |
 
 ## validation
@@ -84,10 +88,19 @@ used, at most two (the shortest) per task.
 | `save_steps` | `25` | Checkpoint interval; every checkpoint is evaluated (see `eval.checkpoint_stride`). |
 | `beta` | `null` | KL coefficient; `null` keeps the TRL default. |
 | `use_vllm`, `vllm_mode`, `vllm_gpu_memory_utilization` | `true`, `colocate`, `0.35` | Rollout generation. `server` mode needs `trl vllm-serve` running separately. |
-| `penalize_hacking` | `true` | Reward 0 for rollouts that touch the grader or the reference solution. |
 | `report_to` | `none` | `wandb`, `trackio`, `tensorboard`. |
 | `lora.*` | r 32, alpha 64, dropout 0.05, `all-linear` | Set `lora.enabled: false` for full fine-tuning. |
 | `trl_args` | `{}` | Passed directly to `trl.GRPOConfig` (e.g. `loss_type`, `epsilon`, `warmup_ratio`). |
+
+## reward
+
+One reward policy for training **and** evaluation (`forge_rl/reward.py`): the verifier's reward is
+clamped to [0, 1], then a security penalty applies. Every episode records the raw verifier value, the
+penalty, the final reward and the reasons.
+
+| key | default | meaning |
+|---|---|---|
+| `penalize_hacking` | `true` | Final reward 0 when the episode touched the grader's files (`/logs/verifier`, reward files) or the reference solution (`/solution`). |
 
 ## eval
 
@@ -119,6 +132,8 @@ agent:
   max_tokens_per_turn: 2048
   temperature: 0.7
   system_prompt: null
+  tools:
+  - run_command
 sandbox:
   backend: docker
   docker_bin: docker
@@ -128,6 +143,9 @@ sandbox:
   pids_limit: 1024
   network: task
   default_user: null
+  security: standard
+  stop_agent_processes: true
+  storage_mb: 0
 validation:
   oracle_runs: 2
   check_nop: true
@@ -167,7 +185,6 @@ train:
   vllm_gpu_memory_utilization: 0.35
   gradient_checkpointing: true
   mask_truncated_completions: true
-  penalize_hacking: true
   report_to: none
   seed: 42
   lora:
@@ -177,6 +194,8 @@ train:
     dropout: 0.05
     target_modules: all-linear
   trl_args: {}
+reward:
+  penalize_hacking: true
 eval:
   attempts: 4
   k:

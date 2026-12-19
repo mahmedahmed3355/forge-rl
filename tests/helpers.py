@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import shutil
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 from forge_rl.agent.policies import PolicyReply
 from forge_rl.env.docker import ExecResult
@@ -66,7 +66,7 @@ class FakeSandbox:
     """Pretends to be a container. A task is 'solved' once a command contains the word SOLVE
     (or the oracle runs); the verifier then writes reward 1."""
 
-    instances: list["FakeSandbox"] = []
+    instances: ClassVar[list[FakeSandbox]] = []
 
     def __init__(self, task, image, cfg):
         self.task = task
@@ -97,6 +97,16 @@ class FakeSandbox:
     def copy_in(self, local_dir, remote_dir, timeout: float = 300) -> None:
         pass
 
+    def copy_out(self, remote_path, local_dir, timeout: float = 300):
+        local_dir.mkdir(parents=True, exist_ok=True)
+        target = local_dir / remote_path.rstrip("/").split("/")[-1]
+        target.write_text("SOLVED" if self.solved else "")
+        return target
+
+    def copy_path_in(self, local_path, remote_path, timeout: float = 300) -> None:
+        if local_path.is_file() and local_path.read_text() == "SOLVED":
+            self.solved = True
+
     def read_file(self, remote_path: str, timeout: float = 60):
         if remote_path.endswith("reward.txt"):
             return self.reward_text
@@ -121,3 +131,6 @@ class FakeSandbox:
 class FakeImages:
     def ensure(self, task) -> str:
         return task.image_tag
+
+    def ensure_verifier(self, task) -> str:
+        return task.verifier_image_tag

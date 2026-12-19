@@ -12,9 +12,12 @@ Run with: pytest -m slow tests/test_trl_smoke.py   (well under a minute on a lap
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
+
+os.environ.setdefault("HF_HUB_OFFLINE", "1")   # everything is local; never call the Hub
 
 from forge_rl.env.docker import docker_available
 

@@ -5,6 +5,38 @@ on:
   pull_request:
 
 jobs:
+  quality:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[dev]" ruff mypy
+      - run: ruff check .
+      - run: mypy
+
+  dependency-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pip-audit
+      - run: pip-audit .
+
+  harbor-contract:
+    # Harbor's own models and linter must read the example tasks the same way forge-rl does.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[dev]" harbor
+      - run: pytest tests/test_harbor_contract.py -q
+
   fast:
     runs-on: ubuntu-latest
     strategy:
@@ -28,6 +60,10 @@ jobs:
           python-version: "3.12"
       - run: pip install -e ".[dev]"
       - run: pytest -m "docker and not slow" -q
+      - name: Example tasks validate under the strict profile
+        run: |
+          forge init /tmp/demo --examples
+          forge validate --project /tmp/demo -s sandbox.security=strict
 
   training-smoke:
     # TRL + transformers + PEFT on CPU with a tiny local model (no GPU, no model download).

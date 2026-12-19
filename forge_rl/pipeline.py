@@ -15,11 +15,12 @@ import shutil
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from statistics import mean
-from typing import Any, Callable
+from typing import Any
 
 import yaml
 
@@ -57,7 +58,7 @@ class Run:
 
     # -- creation / lookup
     @classmethod
-    def create(cls, cfg: ForgeConfig, name: str | None = None) -> "Run":
+    def create(cls, cfg: ForgeConfig, name: str | None = None) -> Run:
         name = name or datetime.now().strftime("run-%Y%m%d-%H%M%S")
         run = cls(cfg, name)
         if run.state_path.exists():
@@ -72,7 +73,7 @@ class Run:
         return run
 
     @classmethod
-    def open(cls, project_dir: str | Path, name: str | None = None) -> "Run":
+    def open(cls, project_dir: str | Path, name: str | None = None) -> Run:
         base = load_config(project_dir)
         runs = base.runs_dir
         if name is None:
@@ -190,6 +191,9 @@ def stage_validate(cfg: ForgeConfig, run: Run, ctx: Context) -> str:
     train_ids = report.usable_ids("train", cfg.validation.allow_unverified)
     test_ids = report.usable_ids("test", cfg.validation.allow_unverified)
     run.state["train_ids"], run.state["test_ids"] = train_ids, test_ids
+    categories = {(t.split, t.task_id): t.category for t in report.tasks}
+    run.state["train_categories"] = sorted({categories[("train", i)] for i in train_ids})
+    run.state["test_categories"] = sorted({categories[("test", i)] for i in test_ids})
     run.save()
     counts = report.counts()
     if not test_ids:
@@ -244,6 +248,7 @@ def stage_calibrate(cfg: ForgeConfig, run: Run, ctx: Context) -> str:
                 "any); keeping all of them. Add harder tasks or enable warm-up for a useful learning signal.")
     mean_rate = mean(rates.values()) if rates else 0.0
     run.state["train_ids"] = selected
+    run.state["train_categories"] = sorted({t.category for t in tasks if t.id in selected})
     run.state["calibration"] = {"enabled": True, "pass_rates": rates, "mean_pass_rate": mean_rate,
                                 "selected": selected, "dropped": dropped, "note": note}
     run.save()
@@ -269,7 +274,7 @@ def _warmup_wanted(cfg: ForgeConfig, run: Run) -> tuple[bool, str]:
 
 
 def stage_warmup(cfg: ForgeConfig, run: Run, ctx: Context) -> str:
-    from .train.sft import merge_adapter, run_sft, select_examples, to_sft_rows  # noqa: PLC0415
+    from .train.sft import merge_adapter, run_sft, select_examples, to_sft_rows
     wanted, reason = _warmup_wanted(cfg, run)
     if not wanted:
         run.state["warmup"] = {"ran": False, "reason": reason}
@@ -299,7 +304,7 @@ def stage_warmup(cfg: ForgeConfig, run: Run, ctx: Context) -> str:
         run.save()
         raise _Skip(info["reason"])
     ctx.release()
-    adapter = run_sft(cfg, to_sft_rows(examples, cfg.chat_template_kwargs()), run.state["model"], out / "sft",
+    adapter = run_sft(cfg, to_sft_rows(examples, cfg.chat_template_kwargs(), cfg.agent.tools), run.state["model"], out / "sft",
                       log=ctx.log)
     merged = merge_adapter(run.state["model"], adapter, out / "merged")
     run.state["policy_base"] = str(merged)
@@ -310,7 +315,7 @@ def stage_warmup(cfg: ForgeConfig, run: Run, ctx: Context) -> str:
 
 
 def stage_train(cfg: ForgeConfig, run: Run, ctx: Context) -> str:
-    from .train.grpo import train_grpo  # noqa: PLC0415
+    from .train.grpo import train_grpo
     ctx.release()
     final = train_grpo(cfg, run.tasks("train"), run.state["policy_base"], run.dir / "grpo",
                        images=ctx.images, log=ctx.log)
@@ -323,7 +328,8 @@ def checkpoints_to_evaluate(grpo_dir: Path, stride: int) -> list[tuple[str, Path
     checkpoints = sorted((p for p in grpo_dir.glob("checkpoint-*") if p.name.split("-")[-1].isdigit()),
                          key=lambda p: int(p.name.split("-")[-1]))
     chosen = checkpoints[::max(1, stride)]
-    items = [(f"step-{int(p.name.split('-')[-1])}", p, int(p.name.split("-")[-1])) for p in chosen]
+    items: list[tuple[str, Path, int | None]] = [
+        (f"step-{int(p.name.split('-')[-1])}", p, int(p.name.split("-")[-1])) for p in chosen]
     final = grpo_dir / "final"
     if final.is_dir():
         final_step = _final_step(grpo_dir)
@@ -377,7 +383,7 @@ def stage_evaluate(cfg: ForgeConfig, run: Run, ctx: Context) -> str:
 
 
 def stage_report(cfg: ForgeConfig, run: Run, ctx: Context) -> str:
-    from .report.build import build_report  # noqa: PLC0415
+    from .report.build import build_report
     paths = build_report(run.dir)
     return f"report written to {paths['html']}"
 
@@ -436,7 +442,7 @@ def run_pipeline(run: Run, stages: list[str] | None = None, *, isolate: bool = T
         if not todo:
             continue
         if isolate and any(s in GPU_STAGES for s in todo):
-            argv = _launcher(todo, run.cfg) + ["--project", run.cfg.project_dir, "--run", run.name, *todo]
+            argv = [*_launcher(todo, run.cfg), "--project", run.cfg.project_dir, "--run", run.name, *todo]
             if force:
                 argv.append("--force")
             log(f"[forge] starting {' + '.join(todo)} in a fresh process")
