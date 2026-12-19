@@ -1,0 +1,21 @@
+# Dataset registry — the single place that declares the train / eval task sets.
+#
+# The loader and the Harbor bridge both read this: `train` tasks drive RL, `eval`
+# tasks (held-out) are only ever scored. Set `format` per split so the loader
+# knows whether a folder holds native forge-rl tasks or Harbor task packages.
+name = "forge-rl-cuda"
+version = "0.1.0"
+
+[splits.train]
+path = "tasks/train"
+format = "forge"        # "forge" (native task.toml) or "harbor" (via harbor_adapter)
+
+[splits.eval]
+path = "tasks/eval"
+format = "forge"
+
+# To train on Harbor task packages instead, point a split at them and set
+# format = "harbor":
+#   [splits.train]
+#   path = "tasks/harbor/train"
+#   format = "harbor"
