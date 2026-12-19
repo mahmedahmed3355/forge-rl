@@ -55,6 +55,22 @@ elif [ ! -f "$KEY" ]; then
   echo "   bash host_setup.sh \"$(cat "$KEY.pub")\""
 fi
 chmod 600 "$KEY"
+# Secrets stores often turn the key's newlines into spaces or CRLF: rebuild a valid OpenSSH key file.
+python3 - "$KEY" <<'PY'
+import re, sys
+path = sys.argv[1]
+text = open(path).read().replace("\r", "").strip()
+match = re.match(r"(-----BEGIN [A-Z ]+-----)\s*(.*?)\s*(-----END [A-Z ]+-----)$", text, re.S)
+if match:
+    body = "".join(match.group(2).split())
+    lines = [body[i:i + 70] for i in range(0, len(body), 70)]
+    open(path, "w").write("\n".join([match.group(1), *lines, match.group(3)]) + "\n")
+PY
+if ! ssh-keygen -y -f "$KEY" >/dev/null 2>&1; then
+  echo "error: the SSH private key is not valid. Store it base64-encoded instead:" >&2
+  echo "  on your machine: base64 -w0 ~/forge_kaggle   -> secret FORGE_SSH_KEY_B64" >&2
+  exit 1
+fi
 
 # One SSH connection is reused for every docker call (ControlMaster), which makes the hundreds of
 # short `docker exec` calls of an RL run fast enough over the internet.

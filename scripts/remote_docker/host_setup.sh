@@ -12,15 +12,28 @@ if ! command -v docker >/dev/null 2>&1; then
 fi
 sudo usermod -aG docker "$USER" || true
 
+# A broken third-party apt source elsewhere on the machine makes `apt-get update` fail; that must not
+# stop us, so update errors are reported but ignored and the install itself is what is checked.
+apt_update() { sudo apt-get update -y || echo "warning: apt-get update reported errors (see above); continuing"; }
+
 if ! command -v sshd >/dev/null 2>&1 && [ ! -x /usr/sbin/sshd ]; then
-  echo "== installing the OpenSSH server"; sudo apt-get update -y && sudo apt-get install -y openssh-server
+  echo "== installing the OpenSSH server"
+  apt_update
+  sudo apt-get install -y openssh-server
 fi
-sudo systemctl enable --now ssh 2>/dev/null || sudo service ssh start || true
+sudo systemctl enable --now ssh 2>/dev/null || sudo service ssh start
+echo "== SSH server: $(systemctl is-active ssh 2>/dev/null || echo unknown)"
 
 if ! command -v tailscale >/dev/null 2>&1; then
   echo "== installing Tailscale (private network between this machine and the GPU notebook)"
-  curl -fsSL https://tailscale.com/install.sh | sh
+  curl -fsSL https://tailscale.com/install.sh | sh || true
+  if ! command -v tailscale >/dev/null 2>&1; then
+    # The official script stops when apt-get update fails, but by then the Tailscale repository is set up.
+    apt_update
+    sudo apt-get install -y tailscale
+  fi
 fi
+sudo systemctl enable --now tailscaled 2>/dev/null || true
 if ! tailscale ip -4 >/dev/null 2>&1; then
   echo "== log this machine in to your Tailscale account (a browser link follows)"
   sudo tailscale up
