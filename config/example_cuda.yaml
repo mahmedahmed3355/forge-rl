@@ -1,0 +1,8 @@
+# Example override for a CUDA-focused run.
+# Usage: pass this file to the scripts instead of default.yaml
+model:
+  name: "Qwen/Qwen2.5-1.5B-Instruct"
+  backend: "vllm"
+  num_samples: 8
+train:
+  max_steps: 500

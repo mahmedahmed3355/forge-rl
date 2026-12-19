@@ -1,0 +1,27 @@
+# ---- Model / agent ----
+model:
+  name: "Qwen/Qwen2.5-0.5B-Instruct"   # small, fits a single Kaggle/Colab GPU
+  backend: "hf"                         # "vllm" (fast) or "hf" (simple fallback)
+  max_new_tokens: 1024
+  temperature: 0.8
+  num_samples: 4                        # rollouts per task (GRPO compares them)
+
+# ---- LoRA (light training) ----
+lora:
+  r: 16
+  alpha: 32
+  dropout: 0.05
+  target_modules: ["q_proj", "k_proj", "v_proj", "o_proj"]
+
+# ---- RL (GRPO) ----
+train:
+  learning_rate: 1.0e-6
+  batch_size: 8
+  epochs: 1
+  max_steps: 200
+
+# ---- Paths ----
+paths:
+  train_tasks: "tasks/train"
+  eval_tasks: "tasks/eval"
+  output_dir: "outputs"

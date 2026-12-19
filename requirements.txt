@@ -1,0 +1,17 @@
+# Core RL + model
+trl>=0.12.0
+peft>=0.13.0
+transformers>=4.46.0
+accelerate>=1.0.0
+torch>=2.4.0
+
+# Fast rollout generation (optional but recommended)
+vllm>=0.6.0
+
+# Environment interface for agentic (multi-step) tasks
+gymnasium>=1.0.0
+
+# Utils
+pyyaml>=6.0
+datasets>=3.0.0
+tomli>=2.0.0 ; python_version < "3.11"

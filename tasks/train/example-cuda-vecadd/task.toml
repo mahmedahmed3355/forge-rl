@@ -1,0 +1,12 @@
+# Example task — shows the contract every task must follow.
+id = "example-cuda-vecadd"
+domain = "cuda"
+difficulty = "easy"
+split = "train"                 # "train" or "eval"
+
+# How the harness/reward layer verifies an attempt.
+# The verifier receives the agent's answer and must emit a reward.
+verify_cmd = "bash tests/run_verify.sh"
+
+# Oracle (optional): reference solution used for SFT + the oracle=1.0 control.
+oracle_cmd = "bash solution/solve.sh"
