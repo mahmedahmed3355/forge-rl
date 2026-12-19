@@ -120,3 +120,21 @@ if python3 -m pytest -q test_outputs.py; then echo 1; else echo 0; fi > /logs/ve
 
 docker-compose environments, multi-step tasks (`steps/`), task-level MCP servers and Windows containers
 are reported as *invalid* by `forge validate` instead of being run incorrectly.
+
+## Creating and importing tasks
+
+```bash
+forge tasks new fix-nginx-config --category ops --difficulty medium   # scaffold with TODOs
+forge tasks pull ../my-task-repo                                       # a folder
+forge tasks pull https://github.com/org/tasks --path tasks --ref v1    # a git repo (shallow clone)
+forge tasks pull SOURCE --split train --category cuda --limit 50       # only some tasks, all to train
+forge tasks stats
+```
+
+`pull` finds every folder with a `task.toml`, identifies tasks by id (`[task].name`, else the folder name),
+skips tasks that already exist (in either split; `--overwrite` replaces them in the same split), drops
+symlinks that point outside a task, and records source, commit and content hash in `tasks/SOURCES.json`.
+With `--split auto` (default) `round(test_fraction × N)` tasks go to `tasks/test`, shared over categories in
+proportion to their size and chosen by a hash of `(seed, id)`, so the split is reproducible.
+Only import tasks from sources you trust, and never train on a benchmark you will report results on.
+

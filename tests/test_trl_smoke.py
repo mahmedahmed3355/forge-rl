@@ -141,8 +141,26 @@ def test_training_stack_end_to_end(tmp_path, monkeypatch):
         "replay": {"enabled": False},
         "train": {"max_steps": 1, "num_generations": 2, "prompts_per_step": 1, "micro_batch_size": 2,
                   "max_completion_length": 512, "use_vllm": False, "gradient_checkpointing": False,
-                  "lora": {"enabled": False}, "save_steps": 1}})
+                  "lora": {"enabled": False}, "save_steps": 1, "curriculum": "learnability"}})
     final = train_grpo(plugin_cfg, tasks[:1], str(tuned), tmp_path / "grpo-plugin", images=images)
     assert final.is_dir()
     rollouts = [json.loads(line) for line in (tmp_path / "grpo-plugin" / "rollouts.jsonl").read_text().splitlines()]
     assert len(rollouts) == 2 and all(0.0 <= r["reward"] <= 1.0 for r in rollouts)
+    curriculum = [json.loads(line) for line in (tmp_path / "grpo-plugin" / "curriculum.jsonl").read_text().splitlines()]
+    assert curriculum and curriculum[-1]["results"] == 2           # both rollouts reached the sampler's statistics
+
+    # Offline learning from the trajectory store: teacher attempts -> SFT, successes vs failures -> DPO.
+    from forge_rl.learn import collect, learn_dpo, learn_sft
+    learn_cfg = load_config(project, {"warmup": {"epochs": 1, "max_length": 2048, "gradient_accumulation_steps": 1},
+                                      "learn": {"dpo_max_length": 2048, "dpo_epochs": 1},
+                                      "train": {"lora": {"r": 8, "alpha": 16}}})
+    collect(learn_cfg, ScriptedPolicy(SOLUTIONS, name="teacher"), tasks, attempts=1, source="teacher", images=images)
+    collect(learn_cfg, ScriptedPolicy({"ERROR": ["ls"], "Hello": ["ls"]}, name="weak"), tasks, attempts=1,
+            source="self", images=images)
+    sft = learn_sft(learn_cfg, str(tuned), tmp_path / "learn-sft")
+    assert (Path(sft["adapter"]) / "adapter_config.json").is_file() and sft["examples"] >= 2     # teacher + successful GRPO rollouts
+    dpo = learn_dpo(learn_cfg, str(tuned), tmp_path / "learn-dpo", merge=True)
+    assert (Path(dpo["adapter"]) / "adapter_config.json").is_file() and dpo["examples"] >= 1
+    assert (Path(dpo["merged"]) / "config.json").is_file()
+    history = json.loads((tmp_path / "learn-dpo" / "log_history.json").read_text())
+    assert any("loss" in entry for entry in history)

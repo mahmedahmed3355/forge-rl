@@ -190,8 +190,11 @@ def generate_safely(policy: Any, conversations: list[list[dict[str, Any]]], tool
 
 def run_episodes(jobs: list[tuple[Task, int]], policy: Any, cfg: ForgeConfig, *,
                  images: ImageCache | None = None, sandbox_factory: SandboxFactory | None = None,
-                 on_done: Callable[[Trajectory], None] | None = None, agent: Any = None) -> list[Trajectory]:
-    """Run (task, attempt) jobs to completion and return their graded trajectories."""
+                 on_done: Callable[[Trajectory], None] | None = None, agent: Any = None,
+                 on_message: Callable[[Task, int, dict[str, Any]], None] | None = None) -> list[Trajectory]:
+    """Run (task, attempt) jobs to completion and return their graded trajectories.
+
+    on_message(task, attempt, message) sees every message as the conversation grows (`forge try`)."""
     from ..agents import load_agent
     images = images or ImageCache(cfg.sandbox.docker_bin)
     agent = agent or load_agent(cfg)
@@ -208,6 +211,17 @@ def run_episodes(jobs: list[tuple[Task, int]], policy: Any, cfg: ForgeConfig, *,
     pool = ThreadPoolExecutor(max_workers=limit)
     graders = ThreadPoolExecutor(max_workers=limit)
     try:
+        emitted: dict[int, int] = {}
+
+        def emit(episodes: list[_Episode]) -> None:
+            if on_message is None:
+                return
+            for episode in episodes:
+                start = emitted.get(id(episode), 0)
+                for message in episode.messages[start:]:
+                    on_message(episode.task, episode.attempt, message)
+                emitted[id(episode)] = len(episode.messages)
+
         def retire(episode: _Episode) -> None:
             grading.append((episode, graders.submit(episode.grade)))
 
@@ -230,6 +244,7 @@ def run_episodes(jobs: list[tuple[Task, int]], policy: Any, cfg: ForgeConfig, *,
                 fresh.append(_Episode(task, attempt, cfg, images, sandbox_factory, agent, shaping))
                 created.append(fresh[-1])
             list(pool.map(lambda e: e.start(), fresh))
+            emit(fresh)
             for episode in fresh:
                 (retire if episode.termination else active.append)(episode)
             if not active:
@@ -252,6 +267,7 @@ def run_episodes(jobs: list[tuple[Task, int]], policy: Any, cfg: ForgeConfig, *,
                 else:
                     episode.finish(DONE)
             list(pool.map(lambda item: item[0].execute(item[1]), runnable))
+            emit(active)
 
             remaining = []
             for episode in active:

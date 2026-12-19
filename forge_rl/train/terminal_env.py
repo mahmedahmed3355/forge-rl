@@ -56,7 +56,7 @@ def _tool_method(tool: agent_tools.Tool):
 
 def make_terminal_env(tasks: dict[str, Task], cfg: ForgeConfig, *, images: ImageCache | None = None,
                       rollout_log: Path | None = None, sandbox_factory: SandboxFactory | None = None,
-                      agent: Any = None) -> type:
+                      agent: Any = None, on_result: Any = None) -> type:
     """Build an environment class bound to this run's tasks (TRL instantiates it with no args)."""
     from ..agents import load_agent
     agent = agent or load_agent(cfg)
@@ -171,6 +171,8 @@ def make_terminal_env(tasks: dict[str, Task], cfg: ForgeConfig, *, images: Image
             record = score(verdict, flags, cfg.reward.penalize_hacking, deltas)
             self.last_record = {"task": task, "record": record, "flags": flags, "commands": list(self._commands),
                                 "verdict": verdict}
+            if on_result is not None:
+                on_result(task, record)
             _log({"task_id": task.id, "reward": record.final, "verifier_reward": record.verifier,
                   "raw_reward": record.raw, "penalty": record.penalty, "penalized": record.penalized,
                   "reasons": record.reasons, "commands": self._commands, "turns": len(self._commands),

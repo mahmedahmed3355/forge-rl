@@ -232,6 +232,21 @@ forge check-model Qwen/Qwen3-8B
 الـ tool call بيرجع سليم بعد الـ parsing؟ ولو الموديل بيكتب الأدوات بصيغة مختلفة (Qwen3-Coder XML أو
 Mistral) بيقولك تحط `model.tool_parser` على إيه. التفاصيل في [agents.md](agents.md).
 
+## التعلم من المحاولات المحفوظة (من غير RL)
+
+```bash
+forge collect --endpoint https://my-teacher/v1 --endpoint-model big-model --attempts 4   # موديل كبير يحاول
+forge learn sft      # الموديل الصغير يقلّد المحاولات الناجحة (distillation)
+forge learn dpo      # يفضّل الناجحة على الفاشلة لنفس التاسك
+forge eval --adapter runs/learn-sft-.../adapter
+```
+
+بيستخدم تاسكات التدريب بس، وآخر نسخة من كل تاسك، ومن غير أي محاولة فيها غش. ولو الـ teacher موديل API، اقرا شروط
+المزود الأول لأن كتير منهم بيمنع تدريب موديلات تانية على مخرجاته.
+
+**Curriculum:** لو حطيت `train.curriculum: learnability`، أثناء GRPO بيركز على التاسكات اللي الموديل بينجح فيها نص
+الوقت تقريباً، لأن دي اللي بيتعلم منها، وبيقلل اللي بيحلها دايماً أو عمره ما بيحلها.
+
 ## الأوامر
 
 | الأمر | بيعمل إيه |
@@ -239,7 +254,14 @@ Mistral) بيقولك تحط `model.tool_parser` على إيه. التفاصيل
 | `forge init` | يعمل مشروع جديد |
 | `forge doctor` | يفحص الجهاز والأجنت والـ plugins |
 | `forge check-model` | يفحص الموديل يشتغل مع أدوات الأجنت بتاعك ولا لأ (من غير GPU) |
+| `forge tasks new` | يعمل فولدر تاسك جديد فيه كل الملفات |
+| `forge tasks pull` | يجيب تاسكات من فولدر أو repo ويقسمها train وtest لوحده |
+| `forge tasks stats` | إحصائيات التاسكات |
 | `forge validate` | يفحص التاسكات |
+| `forge try` | تتفرج على الأجنت وهو بيحل تاسك واحدة خطوة بخطوة |
+| `forge collect` | موديل teacher (أو موديلك) يحاول في تاسكات التدريب وكل المحاولات تتحفظ |
+| `forge learn sft` / `dpo` | تدريب من المحاولات المحفوظة: تقليد الناجحة، أو تفضيلها على الفاشلة |
+| `forge serve` | يشغّل الأجنت المتدرب بـ vLLM ويكتب التعليمات والأدوات في `agent.json` |
 | `forge eval` | يقيس أي موديل (محلي أو adapter أو API) |
 | `forge run` | كل حاجة |
 | `forge resume` | يكمّل رن وقف |

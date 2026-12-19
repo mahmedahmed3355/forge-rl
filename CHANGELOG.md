@@ -20,6 +20,18 @@
 * `model.adapter`: start a run (and `forge eval`) from an existing LoRA adapter, merged once per run;
   `model.name: auto` takes the adapter's base model. Reports show base model + adapter.
 * README section "What you bring, what you get".
+* `forge tasks new` (task scaffold), `forge tasks pull` (import Harbor tasks from a folder or git repo with a
+  reproducible stratified train/test split, one task per id, symlinks leaving a task dropped, provenance in
+  `tasks/SOURCES.json`), `forge tasks stats`.
+* `forge collect` (teacher or local model attempts on the training tasks, stored as `teacher` / `self`) and
+  `forge learn sft|dpo` (adapters trained from the trajectory store; DPO pairs need the same task version and
+  prompt; failures are never crashes).
+* `forge try TASK`: watch one episode turn by turn and its grading.
+* `forge serve`: the vLLM command with the right tool-call parser (detected from the chat template) and LoRA
+  serving, plus `agent.json` with the prompt and tools the model was trained with. `forge export` notes the
+  right parser too.
+* `train.curriculum: learnability`: adaptive task sampling during GRPO from live success rates, consistent
+  across ranks, logged to `grpo/curriculum.jsonl`.
 
 ### Changed
 * GitHub Actions bumped: checkout v7, setup-python v7, upload-artifact v7, download-artifact v8.

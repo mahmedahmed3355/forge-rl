@@ -8,7 +8,7 @@ import sys
 import webbrowser
 from importlib import resources
 from pathlib import Path
-from typing import NoReturn, Optional
+from typing import Any, NoReturn, Optional
 
 import typer
 from rich.console import Console
@@ -391,8 +391,12 @@ def export(name: Optional[str] = typer.Argument(None, help="Run name (default: l
     if not adapter.is_dir():
         _fail(f"adapter not found: {adapter}")
     target = Path(out) if out else the_run.dir / "model"
+    from .agents import load_agent
+    from .serve import detect_tool_format
+    fmt, _ = detect_tool_format(the_run.state["policy_base"], the_run.cfg.model.tool_parser,
+                                load_agent(the_run.cfg).tool_schemas(), the_run.cfg.chat_template_kwargs())
     with console.status("merging adapter..."):
-        export_model(the_run.state["policy_base"], adapter, target, push_to_hub, private=not public)
+        export_model(the_run.state["policy_base"], adapter, target, push_to_hub, private=not public, tool_format=fmt)
     console.print(f"[green]model saved to {target}[/]" + (f" and pushed to {push_to_hub}" if push_to_hub else ""))
 
 
@@ -405,6 +409,349 @@ def cleanup(project: str = ProjectOpt):
 
 
 # -------------------------------------------------------------- trajectories
+# ------------------------------------------------------ learn from the store
+@app.command()
+def collect(project: str = ProjectOpt, overrides: Optional[list[str]] = SetOpt,
+            teacher: bool = typer.Option(False, "--teacher", help="Use warmup.teacher (or --endpoint) as the policy."),
+            endpoint: Optional[str] = typer.Option(None, help="OpenAI-compatible base URL (implies --teacher)."),
+            endpoint_model: Optional[str] = typer.Option(None, help="Model name for --endpoint."),
+            api_key_env: str = typer.Option("OPENAI_API_KEY", help="Env var holding the endpoint API key."),
+            model: Optional[str] = typer.Option(None, help="Local model instead of a teacher (self-collected data)."),
+            adapter: Optional[str] = typer.Option(None, help="LoRA adapter on top of --model."),
+            attempts: Optional[int] = typer.Option(None, help="Attempts per task (default warmup.attempts_per_task)."),
+            task: Optional[list[str]] = typer.Option(None, "--task", "-t", help="Only these training tasks."),
+            allow_unvalidated: bool = typer.Option(False, help="Also use tasks `forge validate` has not passed.")):
+    """Attempt the TRAINING tasks with a teacher or a local model and keep every attempt in the trajectory store."""
+    from .agent.policies import make_endpoint_policy, make_local_policy, make_teacher_policy
+    from .config import resolve_auto_model
+    from .learn import LearnError, training_tasks
+    from .learn import collect as run_collect
+    cfg = _cfg(project, overrides)
+    try:
+        tasks = training_tasks(cfg, allow_unvalidated)
+    except LearnError as exc:
+        _fail(str(exc))
+    if task:
+        tasks = [t for t in tasks if t.id in set(task)]
+    policy: Any
+    if endpoint:
+        if not endpoint_model:
+            _fail("--endpoint needs --endpoint-model")
+        policy, source = make_endpoint_policy(cfg, endpoint, endpoint_model, api_key_env), "teacher"
+        policy.temperature = cfg.agent.temperature
+    elif teacher:
+        policy, source = make_teacher_policy(cfg), "teacher"
+        if policy is None:
+            _fail("set warmup.teacher.base_url and warmup.teacher.model in forge.yaml, or pass --endpoint")
+    else:
+        policy = make_local_policy(cfg, model or resolve_auto_model(cfg), adapter or (None if model else cfg.model.adapter),
+                                   backend=cfg.eval.backend, temperature=cfg.agent.temperature)
+        source = "self"
+    try:
+        summary = run_collect(cfg, policy, tasks, attempts=attempts or cfg.warmup.attempts_per_task, source=source,
+                              log=console.print)
+    except LearnError as exc:
+        _fail(str(exc))
+    finally:
+        policy.close()
+    console.print(f"stored as run [bold]{summary['run']}[/] (source {source}); next: forge learn sft  or  forge learn dpo")
+
+
+learn_app = typer.Typer(no_args_is_help=True,
+                        help="Train an adapter from the trajectory store (training split only): sft or dpo.")
+app.add_typer(learn_app, name="learn")
+
+
+def _learn(method: str, project: str, overrides: Optional[list[str]], model: Optional[str], out: Optional[str],
+           source: Optional[list[str]], max_per_task: Optional[int], merge: bool, dry_run: bool) -> None:
+    import time as _time
+
+    from .config import resolve_auto_model
+    from .learn import LearnError, dpo_dataset, learn_dpo, learn_sft, sft_dataset
+    cfg = _cfg(project, overrides)
+    if dry_run:
+        if method == "sft":
+            rows, n_tasks = sft_dataset(cfg, source, max_per_task)
+            console.print(f"{len(rows)} SFT example(s) from {n_tasks} task(s)")
+        else:
+            pairs = dpo_dataset(cfg, source, max_per_task)
+            console.print(f"{len(pairs)} preference pair(s) from {len({p['task_id'] for p in pairs})} task(s)")
+        return
+    out_dir = Path(out) if out else cfg.runs_dir / _time.strftime(f"learn-{method}-%Y%m%d-%H%M%S")
+    base = model or resolve_auto_model(cfg)
+    if not model and cfg.model.adapter:            # continue from model.adapter: merge it first
+        from .train.sft import merge_adapter
+        console.print(f"merging model.adapter {cfg.model.adapter} into {base} ...")
+        base = str(merge_adapter(base, Path(cfg.model.adapter), out_dir / "start-model"))
+    try:
+        fn = learn_sft if method == "sft" else learn_dpo
+        summary = fn(cfg, base, out_dir, sources=source, max_per_task=max_per_task, merge=merge, log=console.print)
+    except LearnError as exc:
+        _fail(str(exc))
+    console.print(f"adapter: [bold]{summary['adapter']}[/]" + (f"\nmerged model: {summary['merged']}" if merge else ""))
+    console.print(f"measure it: forge eval --model {base} --adapter {summary['adapter']} --label {method}")
+
+
+LearnModel = typer.Option(None, help="Base model (default: model.name, with model.adapter merged in).")
+LearnOut = typer.Option(None, help="Output folder (default runs/learn-<method>-<time>).")
+LearnSource = typer.Option(None, help="Only trajectories from these sources (default learn.sources; repeatable).")
+LearnMax = typer.Option(None, help="Examples per task (default learn.max_per_task).")
+LearnMerge = typer.Option(False, help="Also save base + adapter merged.")
+LearnDry = typer.Option(False, "--dry-run", help="Only count the training examples.")
+
+
+@learn_app.command("sft")
+def learn_sft_cmd(project: str = ProjectOpt, overrides: Optional[list[str]] = SetOpt, model: Optional[str] = LearnModel,
+                  out: Optional[str] = LearnOut, source: Optional[list[str]] = LearnSource,
+                  max_per_task: Optional[int] = LearnMax, merge: bool = LearnMerge, dry_run: bool = LearnDry):
+    """Imitate the successful attempts (distillation from a teacher, or rejection-sampling fine-tuning)."""
+    _learn("sft", project, overrides, model, out, source, max_per_task, merge, dry_run)
+
+
+@learn_app.command("dpo")
+def learn_dpo_cmd(project: str = ProjectOpt, overrides: Optional[list[str]] = SetOpt, model: Optional[str] = LearnModel,
+                  out: Optional[str] = LearnOut, source: Optional[list[str]] = LearnSource,
+                  max_per_task: Optional[int] = LearnMax, merge: bool = LearnMerge, dry_run: bool = LearnDry):
+    """Prefer successful attempts over failed attempts of the same task (needs both)."""
+    _learn("dpo", project, overrides, model, out, source, max_per_task, merge, dry_run)
+
+
+# ------------------------------------------------------------- try / serve
+@app.command("try")
+def try_cmd(task_id: str = typer.Argument(..., help="Task folder name."), project: str = ProjectOpt,
+            overrides: Optional[list[str]] = SetOpt,
+            split: Optional[str] = typer.Option(None, help="train or test (default: wherever the task is)."),
+            model: Optional[str] = typer.Option(None, help="Local model (default: model.name + model.adapter)."),
+            adapter: Optional[str] = typer.Option(None, help="LoRA adapter on top of --model."),
+            run: Optional[str] = typer.Option(None, help="Use the trained adapter of this run."),
+            endpoint: Optional[str] = typer.Option(None, help="OpenAI-compatible base URL instead of a local model."),
+            endpoint_model: Optional[str] = typer.Option(None, help="Model name for --endpoint."),
+            api_key_env: str = typer.Option("OPENAI_API_KEY"),
+            temperature: Optional[float] = typer.Option(None, help="Sampling temperature (default eval.temperature)."),
+            max_chars: int = typer.Option(1500, help="Characters of each message to show.")):
+    """Watch the agent work on one task, turn by turn, then see how it was graded."""
+    from .agent.loop import run_episodes
+    from .agent.policies import make_endpoint_policy, make_local_policy
+    from .config import resolve_auto_model
+    from .tasks.loader import load_split
+    cfg = _cfg(project, overrides)
+    found = None
+    for split_name, directory in (("train", cfg.train_dir), ("test", cfg.test_dir)):
+        if split and split != split_name:
+            continue
+        tasks, _ = load_split(directory, split_name)
+        found = found or next((t for t in tasks if t.id == task_id), None)
+    if found is None:
+        _fail(f"task {task_id!r} not found" + (f" in tasks/{split}" if split else ""))
+    temp = cfg.eval.temperature if temperature is None else temperature
+    if endpoint:
+        if not endpoint_model:
+            _fail("--endpoint needs --endpoint-model")
+        policy = make_endpoint_policy(cfg, endpoint, endpoint_model, api_key_env)
+        policy.temperature = temp
+    else:
+        base, lora = model, adapter
+        if run:
+            from .pipeline import Run, StageError
+            try:
+                the_run = Run.open(project, run)
+            except StageError as exc:
+                _fail(str(exc))
+            base, lora = the_run.state["policy_base"], the_run.state.get("adapter")
+            if not lora:
+                _fail(f"run {run} has no trained adapter yet")
+        base = base or resolve_auto_model(cfg)
+        if lora is None and not model and not run:
+            lora = cfg.model.adapter
+        policy = make_local_policy(cfg, base, lora, backend=cfg.eval.backend, temperature=temp)
+    console.rule(f"[bold]{found.id}[/] ({found.split}, {found.category}, {found.difficulty}) with {policy.name}")
+    styles = {"system": "dim", "user": "cyan", "assistant": "green", "tool": "yellow"}
+
+    def show(_task, _attempt, message: dict) -> None:
+        role = message["role"]
+        text = (message.get("content") or "").strip()
+        if role == "system":
+            text = text[:200] + (" ..." if len(text) > 200 else "")
+        elif len(text) > max_chars:
+            text = text[:max_chars // 2] + f"\n... [{len(text) - max_chars} chars] ...\n" + text[-max_chars // 2:]
+        header = f"[{styles.get(role, 'white')}]{role}[/]"
+        if role == "tool":
+            header += f" [dim]{message.get('name', '')}[/]"
+        console.print(header)
+        if text:
+            console.print(text, markup=False, highlight=False)
+        for call in message.get("tool_calls") or []:
+            fn = call.get("function", {})
+            args = fn.get("arguments")
+            console.print(f"  [bold]-> {fn.get('name')}[/] " + (json.dumps(args, ensure_ascii=False) if args else ""),
+                          markup=True, highlight=False)
+
+    try:
+        [trajectory] = run_episodes([(found, 0)], policy, cfg, on_message=show)
+    finally:
+        policy.close()
+    color = "green" if trajectory.success else "red"
+    console.rule(f"[{color}]reward {trajectory.reward:g}[/] (verifier {trajectory.verifier_reward:g}), "
+                 f"{trajectory.turns} tool calls, ended: {trajectory.termination}, {trajectory.duration_sec:.0f}s")
+    for reason in trajectory.reward_reasons:
+        console.print(f"  {reason}", markup=False)
+    for flag in trajectory.flags:
+        console.print(f"  [yellow]flag[/] {flag['rule']} ({flag['severity']}): {flag['command'][:120]}", highlight=False)
+
+
+@app.command()
+def serve(run: Optional[str] = typer.Argument(None, help="Run whose trained agent to serve (default: latest)."),
+          project: str = ProjectOpt, overrides: Optional[list[str]] = SetOpt,
+          model: Optional[str] = typer.Option(None, help="Serve this model instead of a run's result."),
+          adapter: Optional[str] = typer.Option(None, help="LoRA adapter on top of --model."),
+          host: str = typer.Option("0.0.0.0"), port: int = typer.Option(8000),
+          name: str = typer.Option("forge-agent", help="Model name clients ask for."),
+          dry_run: bool = typer.Option(False, "--dry-run", help="Only print the command and write agent.json.")):
+    """Serve a trained agent with vLLM (right tool-call parser) and write its prompt + tools to agent.json."""
+    import os
+
+    from .agents import load_agent
+    from .serve import agent_spec, detect_tool_format, format_command, pick_lora_rank, vllm_command
+    cfg = _cfg(project, overrides)
+    out_dir = Path.cwd()
+    if model:
+        base, lora = model, adapter
+    else:
+        from .pipeline import Run, StageError
+        try:
+            the_run = Run.open(project, run)
+        except StageError as exc:
+            _fail(f"{exc}; or pass --model")
+        out_dir = the_run.dir
+        exported = the_run.dir / "model"
+        if (exported / "config.json").is_file():
+            base, lora = str(exported), None                      # forge export already merged it
+        else:
+            base, lora = the_run.state["policy_base"], the_run.state.get("adapter")
+            if not lora:
+                _fail(f"run {the_run.name} has no trained adapter yet")
+            if lora and not (Path(lora) / "adapter_config.json").is_file():
+                base, lora = lora, None                            # full fine-tune: the checkpoint is the model
+    agent = load_agent(cfg)
+    fmt, why = detect_tool_format(base, cfg.model.tool_parser, agent.tool_schemas(), cfg.chat_template_kwargs())
+    command = vllm_command(base, adapter=lora, tool_format=fmt, host=host, port=port, served_name=name,
+                           max_model_len=cfg.model.max_model_len, chat_template_kwargs=cfg.chat_template_kwargs(),
+                           lora_rank=pick_lora_rank(lora))
+    shown_host = "localhost" if host in ("0.0.0.0", "::") else host
+    spec = agent_spec(agent, base_url=f"http://{shown_host}:{port}/v1", served_name=name,
+                      chat_template_kwargs=cfg.chat_template_kwargs(), tool_format=fmt)
+    spec_path = out_dir / "agent.json"
+    spec_path.write_text(json.dumps(spec, indent=2, ensure_ascii=False), encoding="utf-8")
+    console.print(f"tool-call format: [bold]{fmt}[/] ({why})")
+    console.print(f"agent spec (system prompt, tools, turn budget): {spec_path}")
+    console.print(format_command(command), markup=False, highlight=False)
+    if dry_run:
+        return
+    if shutil.which("vllm") is None:
+        _fail("vllm is not installed: pip install 'terminal-forge-rl[vllm]' (or run the command above elsewhere)")
+    os.execvp(command[0], command)
+
+
+tasks_app = typer.Typer(no_args_is_help=True, help="Create, import and inspect tasks.")
+app.add_typer(tasks_app, name="tasks")
+
+
+@tasks_app.command("new")
+def tasks_new(name: str = typer.Argument(..., help="Folder name, e.g. fix-nginx-config."),
+              split: str = typer.Option("train", help="train or test."),
+              category: str = typer.Option("general"), difficulty: str = typer.Option("medium"),
+              project: str = ProjectOpt):
+    """Create a task folder (Harbor layout) with every file in place and TODOs to fill in."""
+    from .tasks.tools import TaskToolError, scaffold_task
+    cfg = _cfg(project)
+    if split not in ("train", "test"):
+        _fail("--split must be train or test")
+    other = cfg.test_dir if split == "train" else cfg.train_dir
+    if (other / name).exists():
+        _fail(f"{name} already exists in the other split; a task is never in both")
+    try:
+        path = scaffold_task(cfg.train_dir if split == "train" else cfg.test_dir, name, category=category,
+                             difficulty=difficulty)
+    except TaskToolError as exc:
+        _fail(str(exc))
+    console.print(f"created [bold]{path}[/]\n"
+                  "  1. instruction.md         what the agent must do\n"
+                  "  2. environment/Dockerfile  the starting machine\n"
+                  "  3. tests/test.sh          checks the result, writes the reward\n"
+                  "  4. solution/solve.sh      a reference solution\n"
+                  f"then: forge validate --task {name}")
+
+
+@tasks_app.command("pull")
+def tasks_pull(source: str = typer.Argument(..., help="A folder or a git URL with Harbor tasks."),
+               project: str = ProjectOpt,
+               split: str = typer.Option("auto", help="auto (stratified train/test split), train or test."),
+               test_fraction: float = typer.Option(0.2, help="Share of tasks for tasks/test with --split auto."),
+               seed: int = typer.Option(0, help="Changes which tasks go to test."),
+               path: Optional[str] = typer.Option(None, "--path", help="Only tasks under this sub-folder."),
+               ref: Optional[str] = typer.Option(None, help="Git branch or tag."),
+               include: Optional[list[str]] = typer.Option(None, help="Only task names matching this glob (repeatable)."),
+               category: Optional[list[str]] = typer.Option(None, help="Only these categories (repeatable)."),
+               limit: Optional[int] = typer.Option(None, help="At most this many tasks."),
+               overwrite: bool = typer.Option(False, help="Replace tasks that already exist in the same split."),
+               dry_run: bool = typer.Option(False, "--dry-run", help="Show what would be copied.")):
+    """Import Harbor tasks from a folder or git repository into tasks/train and tasks/test."""
+    from .tasks.tools import TaskToolError, pull_tasks
+    cfg = _cfg(project)
+    tasks_root = cfg.train_dir.parent
+    if cfg.test_dir.parent != tasks_root:
+        _fail("tasks pull needs tasks/train and tasks/test under the same folder (paths.train_tasks / test_tasks)")
+    try:
+        with console.status(f"reading tasks from {source} ..."):
+            result = pull_tasks(source, tasks_root, split=split, test_fraction=test_fraction, seed=seed,
+                                subdir=path, ref=ref, include=include, categories=category, limit=limit,
+                                overwrite=overwrite, dry_run=dry_run)
+    except TaskToolError as exc:
+        _fail(str(exc))
+    verb = "would add" if dry_run else "added"
+    for split_name in ("train", "test"):
+        names = result.added[split_name]
+        console.print(f"{verb} {len(names)} task(s) to tasks/{split_name}" + (f": {', '.join(names[:12])}"
+                                                                          + (" ..." if len(names) > 12 else "") if names else ""))
+    for name, reason in result.skipped:
+        console.print(f"[yellow]skipped[/] {name}: {reason}")
+    for name, note in result.notes:
+        console.print(f"[yellow]note[/] {name}: {note}")
+    for where, reason in result.unreadable:
+        console.print(f"[red]unreadable[/] {where}: {reason}")
+    if not dry_run and any(result.added.values()):
+        console.print(f"[dim]sources recorded in {tasks_root / 'SOURCES.json'}[/]\n"
+                      "next: forge validate  (only run tasks from sources you trust; never train on a benchmark "
+                      "you will report results on)")
+
+
+@tasks_app.command("stats")
+def tasks_stats(project: str = ProjectOpt, as_json: bool = typer.Option(False, "--json")):
+    """How many tasks per split, category, difficulty and validation status."""
+    from .tasks.tools import task_stats
+    cfg = _cfg(project)
+    stats = task_stats(cfg.train_dir, cfg.test_dir, cfg.cache_dir / "validation.json")
+    if as_json:
+        console.print_json(json.dumps(stats))
+        return
+    table = Table(header_style="bold")
+    for column in ("", "train", "test"):
+        table.add_column(column, overflow="fold")
+
+    def fmt(value: object) -> str:
+        if isinstance(value, dict):
+            return ", ".join(f"{k} {v}" for k, v in value.items()) or "-"
+        return "-" if value is None else str(value)
+
+    for key in ("tasks", "unreadable", "categories", "difficulty", "validation", "network", "needs_gpu",
+                "separate_verifier", "agent_timeout_sec_median"):
+        table.add_row(key.replace("_", " "), fmt(stats["train"][key]), fmt(stats["test"][key]))
+    console.print(table)
+    if stats["test_only_categories"]:
+        console.print(f"[yellow]test categories with no training task:[/] {', '.join(stats['test_only_categories'])} "
+                      "(fine for measuring transfer; the report marks them as unseen)")
+
+
 traj_app = typer.Typer(no_args_is_help=True, help="Inspect and export the trajectory store (every attempt ever made).")
 app.add_typer(traj_app, name="traj")
 

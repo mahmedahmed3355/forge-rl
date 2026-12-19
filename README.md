@@ -96,7 +96,10 @@ my-task/
 Put training tasks in `tasks/train/` and held-out tasks in `tasks/test/`. Test tasks are only ever scored,
 never trained on. Partial credit is welcome: a reward of 0.5 gives GRPO more signal than a strict 0/1.
 Legacy Terminal-Bench 1.x tasks (`task.yaml`) can be converted with `harbor tasks migrate`.
-Details: [docs/tasks.md](docs/tasks.md).
+
+Start a task with `forge tasks new my-task`, or import a whole suite:
+`forge tasks pull https://github.com/org/tasks --path tasks --test-fraction 0.2` (reproducible split stratified
+by category; the same task id never lands in both splits). Details: [docs/tasks.md](docs/tasks.md).
 
 ## Commands
 
@@ -105,7 +108,11 @@ Details: [docs/tasks.md](docs/tasks.md).
 | `forge init [dir] [--examples]` | create `forge.yaml`, `tasks/train`, `tasks/test` |
 | `forge doctor` | check Docker, GPUs, packages, task folders and your agent / plugins |
 | `forge check-model [model]` | does this model's chat template work with your agent's tools, TRL and the parsers? (tokenizer only, no GPU) |
+| `forge tasks new NAME` | a new task folder with every file in place and TODOs to fill in |
+| `forge tasks pull SOURCE [--test-fraction 0.2]` | import Harbor tasks from a folder or git repo, stable stratified train/test split, provenance in `tasks/SOURCES.json` |
+| `forge tasks stats` | tasks per split, category, difficulty and validation status |
 | `forge validate [--split] [--task] [--no-docker]` | prove every task is gradeable (cached per task content) |
+| `forge try TASK [--model/--run/--endpoint]` | watch the agent work on one task turn by turn, then how it was graded |
 | `forge eval [--model] [--adapter] [--endpoint URL --endpoint-model NAME]` | score any local model, adapter or API model |
 | `forge run [-s key=value ...] [--stages ...]` | the whole pipeline in a new run under `runs/` |
 | `forge resume [run]` | continue an interrupted run (training resumes from its last checkpoint) |
@@ -113,7 +120,10 @@ Details: [docs/tasks.md](docs/tasks.md).
 | `forge report [run] [--open]` | rebuild and open the report |
 | `forge compare run1 run2 ...` | seed studies (mean ± spread) and ablations (which config keys differ) |
 | `forge traj stats / ls / show / export` | the trajectory store: every attempt ever made, exportable for RFT / DPO |
+| `forge collect --teacher / --model` | attempt the training tasks with a teacher (any OpenAI-compatible API) or a local model; keep every attempt |
+| `forge learn sft / dpo` | train an adapter from the store: imitate successes (distillation) or prefer them over failures |
 | `forge export [run] [--push-to-hub user/name]` | merge LoRA into the weights; optionally upload |
+| `forge serve [run]` | serve the trained agent with vLLM (right tool-call parser) and write its prompt + tools to `agent.json` |
 | `forge cleanup` | remove containers left behind by a crash |
 
 Any config value can be overridden on the command line: `forge run -s train.max_steps=50 -s model.name=Qwen/Qwen3-4B`.
@@ -245,6 +255,10 @@ print(forge.summary(run)["insights"])
   run in parallel. Grading copies `tests/` into the container only after the agent is done, exactly like Harbor.
 * A rollout that touches `/logs/verifier`, the reward files or `/solution` gets reward 0
   (`reward.penalize_hacking`; the same rule applies in evaluation) and is flagged in the report.
+* `train.curriculum: learnability` keeps adjusting which tasks are trained on: each task's success rate is
+  tracked from live rollouts and tasks are drawn with weight p(1−p), so groups where every rollout succeeds
+  or fails (zero advantage, wasted compute) become rare. Consistent across GPUs; logged to
+  `grpo/curriculum.jsonl`.
 * GPU stages run in separate processes so GPU memory is fully released between the evaluation model,
   the SFT trainer and the GRPO trainer. With several GPUs, training is launched with `accelerate`.
 
@@ -252,10 +266,19 @@ print(forge.summary(run)["insights"])
 
 Every attempt (evaluation, calibration, teacher demonstrations and every GRPO rollout with its token ids,
 tool mask and log-probabilities) is kept in the project's trajectory store, tagged with the task version,
-split, policy and reward breakdown. `forge traj export` produces clean RFT and DPO datasets from it
-(training split, current task versions, no tampered episodes, no duplicates). Learning from the store
-(RFT / DPO rounds, replay inside GRPO with off-policy correction) is the next milestone; see
-[docs/replay.md](docs/replay.md).
+split, policy and reward breakdown. Learn from it without online RL:
+
+```bash
+forge collect --endpoint https://my-teacher/v1 --endpoint-model big-model --attempts 4   # teacher attempts
+forge collect --model Qwen/Qwen3-4B --attempts 8                                         # self attempts
+forge learn sft          # imitate the successes (distillation / rejection-sampling fine-tuning)
+forge learn dpo          # prefer successes over failures of the same task
+forge eval --adapter runs/learn-sft-.../adapter
+```
+
+Only the training split, current task versions and untampered attempts are ever used. Distilling from an API
+model: check the provider's terms first; open-weight teachers with permissive licences are the safe choice.
+Replay inside GRPO with off-policy correction is next; see [docs/replay.md](docs/replay.md).
 
 ## Experiments
 
@@ -293,7 +316,8 @@ Planned:
 
 * **Black-box agents**: train agents with their own loop (CLI agents) through a token-recording,
   OpenAI-compatible proxy in front of `vllm serve`; automatic vLLM server mode on 2+ GPUs.
-* Learning from stored trajectories: `forge collect --teacher`, `forge learn sft|dpo`, replay in GRPO.
+* Replay of stored trajectories inside GRPO with off-policy correction; GPUs inside task containers
+  (CUDA tasks); asynchronous GRPO.
 * **forge-rl engineering benchmark**: held-out task suites for Linux & systems, backend debugging,
   MLOps / infrastructure and CUDA / GPU engineering, with published baselines.
 * Harbor docker-compose environments, multi-step tasks and task MCP servers.

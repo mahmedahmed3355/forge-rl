@@ -390,8 +390,11 @@ def stage_train(cfg: ForgeConfig, run: Run, ctx: Context) -> str:
     start_model(cfg, run, ctx)
     from .train.grpo import train_grpo
     ctx.release()
+    priors = (run.state.get("calibration") or {}).get("pass_rates")
+    if (run.state.get("warmup") or {}).get("ran"):
+        priors = None                     # warm-up changed the model: calibration rates are out of date
     final = train_grpo(cfg, run.tasks("train"), run.state["policy_base"], run.dir / "grpo",
-                       images=ctx.images, log=ctx.log, run_name=run.name)
+                       images=ctx.images, log=ctx.log, run_name=run.name, priors=priors)
     run.state["adapter"] = str(final)
     run.save()
     return f"adapter saved to {final}"

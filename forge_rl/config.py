@@ -149,6 +149,11 @@ class TrainConfig:
     report_to: str = "none"            # none | wandb | trackio | tensorboard
     seed: int = 42
     lora: LoraConfig = field(default_factory=LoraConfig)
+    # Task sampling during GRPO: "uniform" (TRL's shuffle) or "learnability" (favour tasks the model solves
+    # about half the time, updated from live rollouts; see forge_rl/train/curriculum.py).
+    curriculum: str = "uniform"
+    curriculum_min_weight: float = 0.05   # floor so solved / unsolved tasks are still revisited
+    curriculum_decay: float = 0.9         # how fast old results fade (per attempt of a task)
     # Passed straight to trl.GRPOConfig (escape hatch for anything not covered here).
     trl_args: dict[str, Any] = field(default_factory=dict)
 
@@ -161,6 +166,18 @@ class RewardConfig:
     # Reward shaping plugins ("module:function"); each returns a delta added to the verifier reward
     # (result clamped to [0, 1]). See forge_rl/reward.py.
     shaping: list[str] = field(default_factory=list)
+
+
+@dataclass
+class LearnConfig:
+    # `forge learn sft|dpo`: offline learning from the trajectory store (training split only, current task
+    # versions, no tampering). SFT reuses warmup.* (epochs, learning rate, lengths) and train.lora.
+    sources: list[str] = field(default_factory=lambda: ["teacher", "self", "warmup", "calibration", "eval", "grpo"])
+    max_per_task: int = 4             # successful examples per task (shortest first)
+    dpo_beta: float = 0.1
+    dpo_learning_rate: float = 2.0e-5
+    dpo_epochs: float = 1.0
+    dpo_max_length: int = 16384
 
 
 @dataclass
@@ -203,6 +220,7 @@ class ForgeConfig:
     train: TrainConfig = field(default_factory=TrainConfig)
     reward: RewardConfig = field(default_factory=RewardConfig)
     replay: ReplayConfig = field(default_factory=ReplayConfig)
+    learn: LearnConfig = field(default_factory=LearnConfig)
     eval: EvalConfig = field(default_factory=EvalConfig)
     paths: PathsConfig = field(default_factory=PathsConfig)
     project_dir: str = "."
@@ -346,6 +364,8 @@ def _check(cfg: ForgeConfig) -> None:
     for key, value in (("model.tool_parser", cfg.model.tool_parser), ("warmup.teacher.tool_parser", cfg.warmup.teacher.tool_parser)):
         if value not in ("auto", "hermes", "qwen3_coder", "mistral", "json"):
             raise ConfigError(f"{key} must be auto, hermes, qwen3_coder, mistral or json")
+    if cfg.train.curriculum not in ("uniform", "learnability"):
+        raise ConfigError("train.curriculum must be uniform or learnability")
     if cfg.eval.backend not in ("auto", "vllm", "hf", "openai"):
         raise ConfigError("eval.backend must be auto, vllm, hf or openai")
 

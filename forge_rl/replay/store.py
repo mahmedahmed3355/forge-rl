@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import Any
 
 SCHEMA_VERSION = 1
-SOURCES = ("eval", "calibration", "warmup", "grpo", "external")
+SOURCES = ("eval", "calibration", "warmup", "grpo", "teacher", "self", "external")
 
 _INDEX_COLUMNS = [
     ("id", "TEXT PRIMARY KEY"), ("created_at", "REAL"), ("run", "TEXT"), ("source", "TEXT"),
@@ -285,6 +285,42 @@ class TrajectoryStore:
 
 
 # ---------------------------------------------------------------- exports
+def prompt_length(messages: list[dict[str, Any]]) -> int:
+    """Messages before the model's first turn (system, user, few-shot...): the shared prompt."""
+    return next((i for i, m in enumerate(messages) if m.get("role") == "assistant"), len(messages))
+
+
+def build_pairs(records: list[TrajectoryRecord], tools: list[dict[str, Any]],
+                max_per_task: int = 1) -> list[dict[str, Any]]:
+    """Preference pairs: a success (shortest first) against a real failure of the same task version
+    with the same starting prompt. Crashes (sandbox errors, context overflow) are never `rejected`."""
+    groups: dict[tuple[str, str], list[TrajectoryRecord]] = {}
+    for r in records:
+        if r.messages and len(r.messages) > prompt_length(r.messages):
+            groups.setdefault((r.task_id, r.task_hash), []).append(r)
+    rows: list[dict[str, Any]] = []
+    for (task_id, _), items in sorted(groups.items()):
+        good = sorted((r for r in items if r.success), key=lambda r: (r.turns, -r.reward))
+        bad = sorted((r for r in items if not r.success and r.termination in ("done", "max_turns", "agent_timeout")),
+                     key=lambda r: r.reward)
+        made = 0
+        for chosen in good:
+            for rejected in bad:
+                assert chosen.messages is not None and rejected.messages is not None
+                n = prompt_length(chosen.messages)
+                if chosen.messages[:n] != rejected.messages[:prompt_length(rejected.messages)]:
+                    continue                    # different prompt (agent or instruction changed)
+                rows.append({"prompt": chosen.messages[:n], "chosen": chosen.messages[n:],
+                             "rejected": rejected.messages[n:], "tools": json.dumps(tools), "task_id": task_id,
+                             "chosen_reward": chosen.reward, "rejected_reward": rejected.reward})
+                bad.remove(rejected)
+                made += 1
+                break
+            if made >= max_per_task:
+                break
+    return rows
+
+
 def export_records(records: list[TrajectoryRecord], path: Path, fmt: str, tools: list[dict[str, Any]]) -> int:
     """raw: full records. sft: successful conversations (RFT data).
     pairs: preference pairs (best success vs worst failure of the same task version) for DPO/KTO."""
@@ -296,22 +332,7 @@ def export_records(records: list[TrajectoryRecord], path: Path, fmt: str, tools:
         rows = [{"messages": r.messages, "tools": json.dumps(tools), "task_id": r.task_id, "reward": r.reward}
                 for r in records if r.success and r.messages]
     elif fmt == "pairs":
-        groups: dict[tuple[str, str], list[TrajectoryRecord]] = {}
-        for r in records:
-            if r.messages and len(r.messages) > 2:
-                groups.setdefault((r.task_id, r.task_hash), []).append(r)
-        for (task_id, _), items in groups.items():
-            good = [r for r in items if r.success]
-            bad = [r for r in items if not r.success and r.termination in ("done", "max_turns", "agent_timeout")]
-            if not good or not bad:
-                continue
-            chosen = min(good, key=lambda r: r.turns)
-            rejected = min(bad, key=lambda r: r.reward)
-            if chosen.messages is None or rejected.messages is None:
-                continue
-            rows.append({"prompt": chosen.messages[:2], "chosen": chosen.messages[2:], "rejected": rejected.messages[2:],
-                         "tools": json.dumps(tools), "task_id": task_id,
-                         "chosen_reward": chosen.reward, "rejected_reward": rejected.reward})
+        rows = build_pairs(records, tools)
     else:
         raise ValueError("format must be raw, sft or pairs")
     with path.open("w", encoding="utf-8") as handle:

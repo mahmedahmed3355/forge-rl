@@ -54,9 +54,23 @@ training. Correct reuse means one of:
 | **DPO / KTO** on success vs failure of the same task version: failures teach what to avoid | pairs | 2 |
 | **Replay inside GRPO** with importance-sampling correction (stored sampling log-probs, clipping, a maximum age), e.g. inserting a past success into a group where every fresh rollout failed | both | 3 |
 
+## Phase 2 (available): learning from the store
+
+```bash
+forge collect --teacher                 # warmup.teacher (any OpenAI-compatible API) attempts the training tasks
+forge collect --model PATH --attempts 8 # or a local model (source "self")
+forge learn sft  [--source teacher]     # SFT on successes, shortest first, learn.max_per_task per task
+forge learn dpo                         # success vs failure of the same task version and the same prompt
+```
+
+Both write `runs/learn-<method>-<time>/` (`data.jsonl`, `adapter/`, `log_history.json`, `learn.json`);
+`--merge` also saves base + adapter. `model.adapter` is merged in first, so you can keep improving an
+adapter. Failures used as `rejected` are real failures (finished, out of turns or out of time), never
+crashes. TRL's DPO scores whole completions, so tool output inside a multi-turn completion is part of the
+log-ratio; SFT and GRPO mask it.
+
 ## Roadmap
 
-* **Phase 2**: `forge learn rft` and `forge learn dpo` stages that train from the store, and periodic RFT
-  rounds between GRPO segments.
+* **Phase 2b**: periodic RFT rounds between GRPO segments inside `forge run`.
 * **Phase 3**: guided replay in GRPO groups with off-policy correction, behind a flag, plus ablations
   (online only / online + replay / offline only) in the report.

@@ -125,7 +125,8 @@ def _diagnostics_callback(path: Path):
 
 
 def train_grpo(cfg: ForgeConfig, tasks: list[Task], model_path: str, output_dir: Path,
-               images: ImageCache | None = None, log=print, run_name: str | None = None) -> Path:
+               images: ImageCache | None = None, log=print, run_name: str | None = None,
+               priors: dict[str, float] | None = None) -> Path:
     """Train a LoRA adapter on top of `model_path`. Returns the final adapter directory."""
     try:
         from datasets import Dataset
@@ -142,8 +143,15 @@ def train_grpo(cfg: ForgeConfig, tasks: list[Task], model_path: str, output_dir:
         images.ensure(task)
     from ..agents import load_agent
     agent = load_agent(cfg)                 # the same agent (prompt, tools, turns) evaluation uses
+    curriculum = None
+    if cfg.train.curriculum == "learnability":
+        from .curriculum import Curriculum
+        curriculum = Curriculum([t.id for t in tasks], priors, min_weight=cfg.train.curriculum_min_weight,
+                                decay=cfg.train.curriculum_decay, log_path=output_dir / "curriculum.jsonl")
     env_class = make_terminal_env({t.id: t for t in tasks}, cfg, images=images,
-                                  rollout_log=output_dir / "rollouts.jsonl", agent=agent)
+                                  rollout_log=output_dir / "rollouts.jsonl", agent=agent,
+                                  on_result=(lambda task, record: curriculum.record(task.id, record.verifier))
+                                  if curriculum else None)
     rows = [{"prompt": agent.build_messages(t), "task_id": t.id} for t in tasks]
     # A step needs `prompts_per_step` distinct prompts; repeat a small task set to fill it.
     plan = batch_plan(cfg.train.prompts_per_step, cfg.train.num_generations, cfg.train.micro_batch_size,
@@ -175,9 +183,14 @@ def train_grpo(cfg: ForgeConfig, tasks: list[Task], model_path: str, output_dir:
         store = TrajectoryStore(cfg.trajectory_store_dir)
         trainer_class = capturing_trainer_class(GRPOTrainer, store, run_name or output_dir.parent.name,
                                                 cfg.replay.store_prompt_ids, log=log)
+    callbacks = [_diagnostics_callback(output_dir / "diagnostics.jsonl")]
+    if curriculum is not None:
+        from .curriculum import curriculum_callback, curriculum_trainer_class
+        trainer_class = curriculum_trainer_class(trainer_class, curriculum, [str(row["task_id"]) for row in rows])
+        callbacks.append(curriculum_callback(curriculum))
+        log(f"[forge] curriculum: learnability sampling over {len(tasks)} tasks")
     trainer = trainer_class(model=model_path, args=args, train_dataset=dataset,
-                          environment_factory=env_class, peft_config=peft_config,
-                          callbacks=[_diagnostics_callback(output_dir / "diagnostics.jsonl")])
+                          environment_factory=env_class, peft_config=peft_config, callbacks=callbacks)
     resume = latest_checkpoint(output_dir)
     if resume:
         log(f"[forge] resuming from {resume}")

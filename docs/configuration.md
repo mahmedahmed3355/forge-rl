@@ -91,7 +91,9 @@ used, at most two (the shortest) per task.
 | `max_completion_length` | `16384` | Tokens of a whole episode (all turns and tool outputs). |
 | `save_steps` | `25` | Checkpoint interval; every checkpoint is evaluated (see `eval.checkpoint_stride`). |
 | `beta` | `null` | KL coefficient; `null` keeps the TRL default. |
-| `use_vllm`, `vllm_mode`, `vllm_gpu_memory_utilization` | `true`, `colocate`, `0.35` | Rollout generation. `server` mode needs `trl vllm-serve` running separately. |
+| `use_vllm`, `vllm_mode`, `vllm_gpu_memory_utilization` | `true`, `colocate`, `0.35` | Rollout generation. `server` mode needs a vLLM server started separately (`VLLM_SERVER_DEV_MODE=1 vllm serve ...`). |
+| `curriculum` | `uniform` | `learnability`: draw training tasks with weight p(1−p) from live success rates (prior from calibration), so fewer GRPO groups have zero advantage. Logged to `grpo/curriculum.jsonl` and as `curriculum/*` metrics. |
+| `curriculum_min_weight`, `curriculum_decay` | `0.05`, `0.9` | Floor on a task's weight (solved and unsolved tasks are still revisited) and how fast old results fade. |
 | `report_to` | `none` | `wandb`, `trackio`, `tensorboard`. |
 | `lora.*` | r 32, alpha 64, dropout 0.05, `all-linear` | Set `lora.enabled: false` for full fine-tuning. |
 | `trl_args` | `{}` | Passed directly to `trl.GRPOConfig` (e.g. `loss_type`, `epsilon`, `warmup_ratio`). |
@@ -107,6 +109,17 @@ penalty, the final reward and the reasons.
 |---|---|---|
 | `penalize_hacking` | `true` | Final reward 0 when the episode touched the grader's files (`/logs/verifier`, reward files) or the reference solution (`/solution`). |
 | `shaping` | `[]` | Reward-shaping functions (`module:function` or entry-point names) that add a small delta to the verifier reward; the result is clamped to [0, 1] before the security penalty. `success` and pass@k still come from the verifier. See [agents.md](agents.md#3-reward-shaping-optional). |
+
+## learn
+
+`forge collect` and `forge learn sft|dpo` (offline learning from the trajectory store). SFT reuses
+`warmup.*` (epochs, learning rate, max length, batch) and `train.lora`.
+
+| key | default | meaning |
+|---|---|---|
+| `sources` | `[teacher, self, warmup, calibration, eval, grpo]` | Which stored attempts may be learned from (always training split only). |
+| `max_per_task` | `4` | Successful examples (SFT) or pairs (DPO) per task, shortest first. |
+| `dpo_beta`, `dpo_learning_rate`, `dpo_epochs`, `dpo_max_length` | `0.1`, `2e-5`, `1`, `16384` | DPO settings. |
 
 ## replay
 
