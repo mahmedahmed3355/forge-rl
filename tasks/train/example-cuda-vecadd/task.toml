@@ -2,11 +2,10 @@
 id = "example-cuda-vecadd"
 domain = "cuda"
 difficulty = "easy"
-split = "train"                 # "train" or "eval"
+split = "train"
 
-# How the harness/reward layer verifies an attempt.
-# The verifier receives the agent's answer and must emit a reward.
-verify_cmd = "bash tests/run_verify.sh"\nanswer_file = "vec_add.cu"\ntimeout_seconds = 180
-
-# Oracle (optional): reference solution used for SFT + the oracle=1.0 control.
+# Verifier and oracle commands are executed from this task directory.
+verify_cmd = "bash tests/run_verify.sh"
+answer_file = "vec_add.cu"
+timeout_seconds = 180
 oracle_cmd = "bash solution/solve.sh"
