@@ -60,24 +60,26 @@ print(summary["pass@1"], summary["pass_at"]["pass@1"]["ci95"])
 A policy is any object with `name` and `generate(conversations, tools) -> list[PolicyReply]`, so a custom
 agent or a scripted baseline plugs in the same way.
 
-## Add a tool
+## Agents, tools and reward shaping
+
+See [agents.md](agents.md). In short:
 
 ```python
-import shlex
+from forge_rl.agents import Agent, host_tool, load_agent, sandbox_tool
 
-from forge_rl.agent.tools import Tool, register, format_observation
-
-def list_dir(path: str) -> str:
-    """List the files in a directory of the task's machine.
-
-    Args:
-        path: Directory to list.
-    """
-
-register(Tool("list_dir", list_dir,
-              build=lambda args: (f"ls -la -- {shlex.quote(args['path'])}", f"ls {args['path']}"),
-              render=format_observation))
+agent = load_agent(cfg)                       # whatever agent.type names
+agent.build_messages(task)                    # the starting conversation
+agent.tool_schemas()                          # what the model sees
+run_episodes([(task, 0)], policy, cfg, agent=agent)
 ```
 
-Then enable it with `agent.tools: [run_command, list_dir]`. Training and evaluation both pick it up; the
-schema the model sees comes from the function's signature and docstring.
+`forge_rl.agent.tools.register(tool)` adds a tool under a built-in name for the whole process; plugins
+referenced from `forge.yaml` are usually simpler.
+
+## Check a model
+
+```python
+from forge_rl.modelcheck import check_model
+for check in check_model("Qwen/Qwen3-8B", agent.tool_schemas(), max_model_len=32768):
+    print(check.status, check.name, check.detail)
+```

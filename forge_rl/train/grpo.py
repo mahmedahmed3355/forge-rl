@@ -7,7 +7,6 @@ import math
 from pathlib import Path
 from typing import Any
 
-from ..agent.tools import build_messages
 from ..config import ForgeConfig, world_size
 from ..env.docker import ImageCache
 from ..tasks.model import Task
@@ -141,9 +140,11 @@ def train_grpo(cfg: ForgeConfig, tasks: list[Task], model_path: str, output_dir:
     images = images or ImageCache(cfg.sandbox.docker_bin)
     for task in tasks:                      # build every image up front, never inside a training step
         images.ensure(task)
+    from ..agents import load_agent
+    agent = load_agent(cfg)                 # the same agent (prompt, tools, turns) evaluation uses
     env_class = make_terminal_env({t.id: t for t in tasks}, cfg, images=images,
-                                  rollout_log=output_dir / "rollouts.jsonl")
-    rows = [{"prompt": build_messages(t, cfg.agent.system_prompt), "task_id": t.id} for t in tasks]
+                                  rollout_log=output_dir / "rollouts.jsonl", agent=agent)
+    rows = [{"prompt": agent.build_messages(t), "task_id": t.id} for t in tasks]
     # A step needs `prompts_per_step` distinct prompts; repeat a small task set to fill it.
     plan = batch_plan(cfg.train.prompts_per_step, cfg.train.num_generations, cfg.train.micro_batch_size,
                       world_size())
@@ -151,6 +152,7 @@ def train_grpo(cfg: ForgeConfig, tasks: list[Task], model_path: str, output_dir:
     dataset = Dataset.from_list(rows)
 
     values = build_grpo_args(cfg, output_dir)
+    values["max_tool_calling_iterations"] = agent.max_turns
     log(f"[forge] each step: {plan['prompts_per_step']} tasks x {cfg.train.num_generations} rollouts = "
         f"{plan['completions_per_step']} episodes on {plan['world_size']} process(es); micro-batch "
         f"{plan['per_device_train_batch_size']}, gradient accumulation {plan['gradient_accumulation_steps']}")

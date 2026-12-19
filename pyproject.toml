@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "terminal-forge-rl"
-version = "0.2.0"
+version = "0.3.0"
 description = "Train terminal agents with reinforcement learning on your own Harbor / Terminal-Bench tasks."
 readme = "README.md"
 license = { text = "Apache-2.0" }
@@ -33,7 +33,8 @@ train = [
   "datasets>=3.0",
 ]
 # Fast batched generation for evaluation, calibration and GRPO rollouts.
-vllm = ["vllm>=0.10"]
+# TRL pins the vLLM versions its GRPO trainer is tested with (currently >=0.23,<0.36).
+vllm = ["trl[vllm]>=1.20"]
 dev = ["pytest>=8"]
 all = ["terminal-forge-rl[train,vllm,dev]"]
 

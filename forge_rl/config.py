@@ -30,18 +30,24 @@ class ModelConfig:
     chat_template_kwargs: dict[str, Any] | None = None
     dtype: str = "auto"  # auto | bfloat16 | float16 | float32
     max_model_len: int = 32768
+    # How tool calls are read from the model's text when the tokenizer has no TRL response schema:
+    # auto | hermes (<tool_call>{json}</tool_call>) | qwen3_coder (<function=...>) | mistral ([TOOL_CALLS]) | json
+    tool_parser: str = "auto"
 
 
 @dataclass
 class AgentConfig:
+    # "terminal" (built-in) or your own agent: "module:Class" / entry point in group forge_rl.agents.
+    type: str = "terminal"
     max_turns: int = 30                # tool calls per episode
     command_timeout_sec: int = 120     # per command
     max_output_chars: int = 4000       # observation truncation (head + tail kept)
     max_tokens_per_turn: int = 2048
     temperature: float = 0.7
     system_prompt: str | None = None   # None = built-in terminal-agent prompt
-    # Tools the agent can call (see forge_rl/agent/tools.py): run_command, read_file, write_file.
-    tools: list[str] = field(default_factory=lambda: ["run_command"])
+    # Tools the agent can call: run_command, read_file, write_file, or plugins ("module:tool").
+    # None = the agent's own default_tools (the built-in agent: [run_command]).
+    tools: list[str] | None = None
 
 
 @dataclass
@@ -94,6 +100,8 @@ class TeacherConfig:
     base_url: str | None = None
     model: str | None = None
     api_key_env: str = "OPENAI_API_KEY"
+    # Only used when the endpoint returns tool calls as plain text instead of structured tool_calls.
+    tool_parser: str = "auto"
 
 
 @dataclass
@@ -147,6 +155,9 @@ class RewardConfig:
     # One reward policy for training AND evaluation: a severe reward-hacking flag
     # (touching the grader's files or the reference solution) turns the reward into 0.
     penalize_hacking: bool = True
+    # Reward shaping plugins ("module:function"); each returns a delta added to the verifier reward
+    # (result clamped to [0, 1]). See forge_rl/reward.py.
+    shaping: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -264,6 +275,9 @@ def load_config(project_dir: str | Path = ".", overrides: dict[str, Any] | None 
     if overrides:
         _apply(cfg, overrides, "")
     _check(cfg)
+    # Plugins (agents, tools, reward shaping) may live next to forge.yaml, e.g. "plugins:MyAgent".
+    from .plugins import add_project_path
+    add_project_path(project)
     if cfg.sandbox.docker_host:
         # Every docker CLI call (and every subprocess stage) inherits it.
         os.environ["DOCKER_HOST"] = cfg.sandbox.docker_host
@@ -311,14 +325,15 @@ def _check(cfg: ForgeConfig) -> None:
         raise ConfigError("every eval.k must be between 1 and eval.attempts")
     if cfg.sandbox.security not in ("off", "standard", "strict"):
         raise ConfigError("sandbox.security must be off, standard or strict")
-    from .agent.tools import TOOLS
-    unknown = [t for t in cfg.agent.tools if t not in TOOLS]
-    if unknown or not cfg.agent.tools:
-        raise ConfigError(f"agent.tools: unknown {unknown or '(empty list)'}; available: {', '.join(TOOLS)}")
+    if cfg.agent.tools is not None and not cfg.agent.tools:
+        raise ConfigError("agent.tools: give at least one tool, or leave it out to use the agent's defaults")
     if cfg.sandbox.network not in ("task", "none"):
         raise ConfigError("sandbox.network must be 'task' or 'none'")
     if str(cfg.warmup.enabled).lower() not in ("auto", "true", "false"):
         raise ConfigError("warmup.enabled must be auto, true or false")
+    for key, value in (("model.tool_parser", cfg.model.tool_parser), ("warmup.teacher.tool_parser", cfg.warmup.teacher.tool_parser)):
+        if value not in ("auto", "hermes", "qwen3_coder", "mistral", "json"):
+            raise ConfigError(f"{key} must be auto, hermes, qwen3_coder, mistral or json")
     if cfg.eval.backend not in ("auto", "vllm", "hf", "openai"):
         raise ConfigError("eval.backend must be auto, vllm, hf or openai")
 

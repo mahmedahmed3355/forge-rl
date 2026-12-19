@@ -60,7 +60,7 @@ def _tiny_model(directory: Path) -> Path:
     return directory
 
 
-def test_training_stack_end_to_end(tmp_path):
+def test_training_stack_end_to_end(tmp_path, monkeypatch):
     from datasets import Dataset
     from trl import SFTConfig, SFTTrainer
 
@@ -132,3 +132,17 @@ def test_training_stack_end_to_end(tmp_path):
     solved = [r for r in captured if r.success]
     assert solved and any(m.get("role") == "tool" for m in solved[0].messages)
     assert 0 in solved[0].tool_mask                       # tool output tokens are marked
+
+    # A plugin agent (own prompt, a sandbox and a host plugin tool, reward shaping) trains through the same path.
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "examples" / "custom_agent"))
+    plugin_cfg = load_config(project, {
+        "agent": {"type": "forge_example_agent.agent:CarefulAgent", "max_turns": 2, "temperature": 0.8},
+        "reward": {"shaping": ["forge_example_agent.rewards:fewer_turns"]},
+        "replay": {"enabled": False},
+        "train": {"max_steps": 1, "num_generations": 2, "prompts_per_step": 1, "micro_batch_size": 2,
+                  "max_completion_length": 512, "use_vllm": False, "gradient_checkpointing": False,
+                  "lora": {"enabled": False}, "save_steps": 1}})
+    final = train_grpo(plugin_cfg, tasks[:1], str(tuned), tmp_path / "grpo-plugin", images=images)
+    assert final.is_dir()
+    rollouts = [json.loads(line) for line in (tmp_path / "grpo-plugin" / "rollouts.jsonl").read_text().splitlines()]
+    assert len(rollouts) == 2 and all(0.0 <= r["reward"] <= 1.0 for r in rollouts)

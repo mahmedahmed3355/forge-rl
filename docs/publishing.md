@@ -27,9 +27,9 @@ forge version
 
 ## Release
 
-1. Set the same version in `pyproject.toml` (`version = "0.2.0"`) and `forge_rl/__init__.py`
-   (`__version__ = "0.2.0"`), commit and push.
-2. *Releases → Draft a new release*, tag `v0.2.0`, publish. The workflow checks that the tag matches the
+1. Set the same version in `pyproject.toml` (`version = "0.3.0"`) and `forge_rl/__init__.py`
+   (`__version__ = "0.3.0"`), commit and push.
+2. *Releases → Draft a new release*, tag `v0.3.0`, publish. The workflow checks that the tag matches the
    version, builds, tests the wheel and uploads to PyPI.
 
 A version can be uploaded to PyPI only once. For a fix, bump the version (`0.2.1`) and release again.

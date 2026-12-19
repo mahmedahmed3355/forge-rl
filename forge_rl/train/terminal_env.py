@@ -27,8 +27,10 @@ from ..agent.hacking import scan_commands
 from ..config import ForgeConfig
 from ..env.docker import ImageCache, SandboxError
 from ..env.runtime import SandboxFactory, TaskRuntime
-from ..reward import score
+from ..reward import load_shaping, score, shaping_deltas
 from ..tasks.model import Task
+
+RESERVED = {"reset", "get_reward", "last_record"}
 
 
 def _tool_method(tool: agent_tools.Tool):
@@ -53,8 +55,12 @@ def _tool_method(tool: agent_tools.Tool):
 
 
 def make_terminal_env(tasks: dict[str, Task], cfg: ForgeConfig, *, images: ImageCache | None = None,
-                      rollout_log: Path | None = None, sandbox_factory: SandboxFactory | None = None) -> type:
+                      rollout_log: Path | None = None, sandbox_factory: SandboxFactory | None = None,
+                      agent: Any = None) -> type:
     """Build an environment class bound to this run's tasks (TRL instantiates it with no args)."""
+    from ..agents import load_agent
+    agent = agent or load_agent(cfg)
+    shaping = load_shaping(cfg.reward.shaping)
     images = images or ImageCache(cfg.sandbox.docker_bin)
     log_lock = threading.Lock()
     counter = {"episodes": 0}
@@ -111,10 +117,18 @@ def make_terminal_env(tasks: dict[str, Task], cfg: ForgeConfig, *, images: Image
 
         async def _call_tool(self, tool: agent_tools.Tool, args: dict[str, Any]) -> str:
             runtime = self._runtime
-            if runtime is None:
+            if runtime is None or self._task is None:
                 return "error: no active episode"
+            if tool.host_fn is not None:            # runs here, never in the task container
+                began = time.monotonic()
+                text, logged = await asyncio.to_thread(agent_tools.host_call, tool, args, self._task,
+                                                       cfg.agent.max_output_chars)
+                self._commands.append(logged)
+                self._timing["tools_sec"] += time.monotonic() - began
+                return text
             try:
-                command, logged = tool.build(args)
+                assert tool.build is not None
+                command, logged = tool.build(agent_tools.bind_arguments(tool, args))
             except agent_tools.ToolError as exc:
                 return f"error: {exc}"
             if not await self._start(runtime):
@@ -130,7 +144,7 @@ def make_terminal_env(tasks: dict[str, Task], cfg: ForgeConfig, *, images: Image
                 return f"error: sandbox failure: {exc}"
             finally:
                 self._timing["tools_sec"] += time.monotonic() - began
-            return tool.render(result, cfg.agent.max_output_chars)
+            return tool.show(result, cfg.agent.max_output_chars)
 
         async def get_reward(self) -> float:
             task, runtime = self._task, self._runtime
@@ -153,7 +167,8 @@ def make_terminal_env(tasks: dict[str, Task], cfg: ForgeConfig, *, images: Image
             if verdict is None:
                 from ..env.runtime import VerifyResult
                 verdict = VerifyResult(0.0, error=f"environment failed to start: {self._start_error}")
-            record = score(verdict, flags, cfg.reward.penalize_hacking)
+            deltas = shaping_deltas(shaping, task, verdict, self._commands)
+            record = score(verdict, flags, cfg.reward.penalize_hacking, deltas)
             self.last_record = {"task": task, "record": record, "flags": flags, "commands": list(self._commands),
                                 "verdict": verdict}
             _log({"task_id": task.id, "reward": record.final, "verifier_reward": record.verifier,
@@ -164,6 +179,8 @@ def make_terminal_env(tasks: dict[str, Task], cfg: ForgeConfig, *, images: Image
                   "duration_sec": round(time.monotonic() - self._started_at, 1), "time": time.time()})
             return record.final
 
-    for tool in agent_tools.get_tools(cfg.agent.tools):
+    for tool in agent.tools:
+        if tool.name in RESERVED or tool.name.startswith("_"):
+            raise ValueError(f"tool name {tool.name!r} is reserved by the training environment")
         setattr(TerminalEnv, tool.name, _tool_method(tool))
     return TerminalEnv

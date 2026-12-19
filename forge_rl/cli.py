@@ -109,8 +109,43 @@ def doctor(project: str = ProjectOpt):
     for split, directory in (("train", cfg.train_dir), ("test", cfg.test_dir)):
         tasks, errors = load_split(directory, split)
         row(f"{split} tasks", bool(tasks), f"{len(tasks)} loaded, {len(errors)} unreadable in {directory}")
+    try:
+        from .agents import load_agent
+        from .reward import load_shaping
+        agent = load_agent(cfg)
+        row("agent", True, f"{agent.describe()['agent']} (tools: {', '.join(agent.tool_names)})")
+        if cfg.reward.shaping:
+            load_shaping(cfg.reward.shaping)
+            row("reward shaping", True, ", ".join(cfg.reward.shaping))
+    except Exception as exc:
+        row("agent", False, str(exc))
     console.print(table)
     if not ok_all:
+        raise typer.Exit(1)
+
+
+@app.command("check-model")
+def check_model_cmd(model: Optional[str] = typer.Argument(None, help="HF model id or local path (default: model.name)."),
+                    project: str = ProjectOpt, overrides: Optional[list[str]] = SetOpt):
+    """Check that a model's chat template works with your agent's tools, TRL and the parsers (tokenizer only)."""
+    from .agents import load_agent
+    from .modelcheck import FAIL, OK, check_model
+    cfg = _cfg(project, overrides)
+    name = model or cfg.model.name
+    if name == "auto":
+        _fail("model.name is 'auto' (picked from the GPU at run time); pass a model: forge check-model Qwen/Qwen3-8B")
+    agent = load_agent(cfg)
+    checks = check_model(name, agent.tool_schemas(), chat_template_kwargs=cfg.chat_template_kwargs(),
+                         tool_parser=cfg.model.tool_parser, max_model_len=cfg.model.max_model_len)
+    table = Table(show_header=True, header_style="bold", title=f"{name} with agent '{agent.name}'")
+    table.add_column("check")
+    table.add_column("status")
+    table.add_column("detail", overflow="fold")
+    colors = {OK: "green", FAIL: "red"}
+    for check in checks:
+        table.add_row(check.name, f"[{colors.get(check.status, 'yellow')}]{check.status}[/]", check.detail)
+    console.print(table)
+    if any(c.status == FAIL for c in checks):
         raise typer.Exit(1)
 
 
@@ -469,7 +504,7 @@ def traj_export(out: str = typer.Argument(..., help="Output .jsonl file."), proj
                 include_test: bool = typer.Option(False, help="Also export TEST-split trajectories (never train on them)."),
                 all_versions: bool = typer.Option(False)):
     """Export a clean training pool: training split, current task versions, no tampering, no duplicates."""
-    from .agent.tools import tool_schemas
+    from .agents import load_agent
     from .replay.store import export_records
     cfg, store, hashes = _store_and_hashes(project, all_versions)
     if include_test:
@@ -478,7 +513,7 @@ def traj_export(out: str = typer.Argument(..., help="Output .jsonl file."), proj
                        include_severe=False, dedupe=True)
     records = store.load(rows)
     store.close()
-    count = export_records(records, Path(out), fmt, tool_schemas(cfg.agent.tools))
+    count = export_records(records, Path(out), fmt, load_agent(cfg).tool_schemas())
     console.print(f"wrote {count} {fmt} rows from {len(records)} trajectories to {out}")
 
 

@@ -167,12 +167,59 @@ forge traj export prefs.jsonl --format pairs  # أزواج ناجح/فاشل ل�
 الـ export بيطلّع بيانات تدريب نضيفة بس: تاسكات الترين، والإصدار الحالي من كل تاسك، من غير محاولات فيها غش، ومن غير تكرار.
 المرحلة الجاية إن الفريم ورك يتعلم من المخزن ده بنفسه. التفاصيل في [replay.md](replay.md).
 
+## هات الأجنت بتاعك
+
+الموديل بيتدرّب جوه **أجنت**: التعليمات، شكل التاسك، الأدوات، وعدد الخطوات. الأجنت الجاهز هو الافتراضي،
+وبتاعك عبارة عن class صغيرة في بايثون، ونفس الأجنت ده هو اللي بيتعمل بيه التقييم والـ warm-up والتدريب.
+
+```python
+# plugins.py جنب forge.yaml
+import shlex
+from forge_rl.agents import Agent, sandbox_tool, host_tool
+
+@sandbox_tool                      # بتشتغل جوه كونتينر التاسك
+def search_code(pattern: str, path: str = ".") -> str:
+    """Search files for a regular expression.
+
+    Args:
+        pattern: Extended regular expression.
+        path: Where to search.
+    """
+    return f"grep -rnE -- {shlex.quote(pattern)} {shlex.quote(path)} | head -n 200"
+
+class CoderAgent(Agent):
+    default_tools = ["run_command", "read_file", "write_file", search_code]
+    def system_prompt(self, task):
+        return "You are a careful senior engineer..."
+```
+
+```yaml
+agent: {type: plugins:CoderAgent}
+reward: {shaping: [plugins:fewer_turns]}   # اختياري: مكافأة صغيرة فوق نتيجة التيستات
+```
+
+* `sandbox_tool`: الأداة بترجّع أمر shell بيشتغل جوه الكونتينر بنفس القيود والحماية.
+* `host_tool`: الأداة بتشتغل عندك في بروسيس forge (حاسبة، توثيق، API) ومبتلمسش الكونتينر.
+* الـ reward shaping بيتجمع على نتيجة التيستات ويتقص بين 0 و1، والغش لسه بيصفّر الـ reward.
+* تقدر تعمل الأجنت والأدوات pip package وتسجلها بـ entry points (مثال كامل في `examples/custom_agent`).
+
+قبل ما تأجّر GPU اعمل:
+
+```bash
+forge check-model Qwen/Qwen3-8B
+```
+
+بينزّل الـ tokenizer بس ويقولك: الـ chat template بيعرض أدواتك؟ TRL يعرف يقرا الـ tool calls بتاعته؟
+الـ tool call بيرجع سليم بعد الـ parsing؟ ولو الموديل بيكتب الأدوات بصيغة مختلفة (Qwen3-Coder XML أو
+Mistral) بيقولك تحط `model.tool_parser` على إيه. التفاصيل في [agents.md](agents.md).
+
 ## الأوامر
 
 | الأمر | بيعمل إيه |
 |---|---|
 | `forge init` | يعمل مشروع جديد |
-| `forge doctor` | يفحص الجهاز |
+| `forge doctor` | يفحص الجهاز والأجنت والـ plugins |
+| `forge check-model` | يفحص الموديل يشتغل مع أدوات الأجنت بتاعك ولا لأ (من غير GPU) |
 | `forge validate` | يفحص التاسكات |
 | `forge eval` | يقيس أي موديل (محلي أو adapter أو API) |
 | `forge run` | كل حاجة |

@@ -2,14 +2,24 @@
 
     verifier reward (raw, from /logs/verifier/reward.*)
       -> clamped to [0, 1]
+      -> + reward shaping plugins (optional, e.g. a bonus for fewer turns), clamped to [0, 1]
       -> security penalty (reward 0 when the episode tampered with the grader)
       -> final reward
+
+A shaping plugin is any function `(task, verdict, commands) -> float | None` referenced in
+`reward.shaping` ("module:function"). It returns a delta; None means "no opinion". Example:
+
+    def fewer_turns(task, verdict, commands):
+        if verdict.reward >= 1.0:
+            return 0.1 * max(0, 10 - len(commands)) / 10   # up to +0.1 for solving quickly
+        return None
 
 Every episode records all three plus the reasons, so a training reward and an
 evaluation score of the same behaviour are always computed the same way.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -32,16 +42,48 @@ class RewardRecord:
         return asdict(self)
 
 
-def score(verdict: Any, flags: list[dict[str, str]], penalize_hacking: bool = True) -> RewardRecord:
-    """verdict: env.runtime.VerifyResult; flags: agent.hacking.scan_commands output."""
+def load_shaping(specs: list[str]) -> list[tuple[str, Callable[..., Any]]]:
+    from .plugins import load_object
+    loaded = []
+    for spec in specs:
+        fn = load_object(spec, "forge_rl.rewards")
+        if not callable(fn):
+            raise TypeError(f"reward shaping {spec!r} is not callable")
+        loaded.append((spec, fn))
+    return loaded
+
+
+def shaping_deltas(shaping: list[tuple[str, Callable[..., Any]]], task: Any, verdict: Any,
+                   commands: list[str]) -> list[tuple[str, float]]:
+    deltas = []
+    for name, fn in shaping:
+        try:
+            value = fn(task, verdict, list(commands))
+        except Exception as exc:  # a broken plugin must not crash training; it is reported instead
+            deltas.append((f"{name} failed: {type(exc).__name__}: {exc}", 0.0))
+            continue
+        if value is not None:
+            deltas.append((name, float(value)))
+    return deltas
+
+
+def score(verdict: Any, flags: list[dict[str, str]], penalize_hacking: bool = True,
+          deltas: list[tuple[str, float]] | None = None) -> RewardRecord:
+    """verdict: env.runtime.VerifyResult; flags: agent.hacking.scan_commands output;
+    deltas: shaping_deltas(...) output."""
     reasons: list[str] = []
     if verdict.error:
         reasons.append(f"verifier: {verdict.error}")
     verifier_reward = float(verdict.reward)
     final = verifier_reward
+    for name, delta in deltas or []:
+        reasons.append(f"shaping {name}: {delta:+.3f}")
+        final += delta
+    final = min(1.0, max(0.0, final))
     severe = [f for f in flags if f.get("severity") == SEVERE]
     if severe and penalize_hacking:
         final = 0.0
         reasons.append("security penalty: " + "; ".join(f"{f['rule']} ({f['command'][:80]})" for f in severe))
     return RewardRecord(final=final, verifier=verifier_reward, raw=verdict.raw_reward,
-                        penalty=round(verifier_reward - final, 6), reasons=reasons)
+                        penalty=round(max(0.0, verifier_reward - final), 6) if severe and penalize_hacking else 0.0,
+                        reasons=reasons)

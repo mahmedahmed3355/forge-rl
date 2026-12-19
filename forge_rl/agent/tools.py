@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import base64
 import inspect
+import json
 import shlex
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -70,12 +71,26 @@ def write_file(path: str, content: str) -> str:
 # ---------------------------------------------------------------- registry
 @dataclass(frozen=True)
 class Tool:
+    """A tool the agent can call.
+
+    * Sandbox tools set `build`: arguments -> (shell command run in the task container as the agent user,
+      text logged for reward-hacking checks). `render` turns the result into what the model sees.
+    * Host tools set `host_fn`: (arguments, task) -> text, run in the forge process (e.g. a search API).
+      They never touch the task container.
+    The schema comes from `schema_fn`'s signature and Google-style docstring.
+    """
     name: str
     schema_fn: Callable[..., str]
-    # Turns validated arguments into (shell command for the sandbox, text logged for hacking checks).
-    build: Callable[[dict[str, Any]], tuple[str, str]]
-    # Formats the sandbox result for the model.
-    render: Callable[[ExecResult, int], str]
+    build: Callable[[dict[str, Any]], tuple[str, str]] | None = None
+    render: Callable[[ExecResult, int], str] | None = None
+    host_fn: Callable[[dict[str, Any], Any], str] | None = None
+
+    def __post_init__(self) -> None:
+        if (self.build is None) == (self.host_fn is None):
+            raise ValueError(f"tool {self.name!r}: set exactly one of build (sandbox tool) or host_fn (host tool)")
+
+    def show(self, result: ExecResult, max_chars: int) -> str:
+        return (self.render or format_observation)(result, max_chars)
 
 
 class ToolError(ValueError):
@@ -135,8 +150,69 @@ register(Tool("read_file", read_file, _build_read, _render_read))
 register(Tool("write_file", write_file, _build_write, _render_command))
 
 
-def get_tools(names: list[str]) -> list[Tool]:
-    return [TOOLS[name] for name in names]
+def sandbox_tool(fn: Callable[..., str] | None = None, *, name: str | None = None,
+                 render: Callable[[ExecResult, int], str] | None = None) -> Any:
+    """Decorator for a plugin tool that runs in the task container.
+
+    The function receives the model's arguments and returns the shell command to run (as the agent
+    user, with the same limits as run_command). Its signature and docstring are what the model sees::
+
+        @sandbox_tool
+        def search_code(pattern: str, path: str = ".") -> str:
+            \"\"\"Search the code for a regular expression and return matching lines.
+
+            Args:
+                pattern: Extended regular expression to look for.
+                path: Directory or file to search.
+            \"\"\"
+            return f"grep -rnE -- {shlex.quote(pattern)} {shlex.quote(path)} | head -n 200"
+
+    Raise ToolError for bad arguments: the message goes back to the model and nothing runs.
+    """
+    def wrap(func: Callable[..., str]) -> Tool:
+        def build(args: dict[str, Any]) -> tuple[str, str]:
+            command = func(**args)
+            if not isinstance(command, str):
+                raise ToolError(f"{func.__name__} must return a shell command string")
+            return command, command
+        return Tool(name or func.__name__, func, build=build, render=render)
+    return wrap(fn) if fn is not None else wrap
+
+
+def host_tool(fn: Callable[..., Any] | None = None, *, name: str | None = None) -> Any:
+    """Decorator for a plugin tool that runs in the forge process, not in the container.
+
+    Use it for things the sandbox cannot or should not do: query documentation, call an API, do math.
+    The function receives the model's arguments and returns the text the model sees. It must be
+    thread-safe (rollouts run concurrently) and must not give the model access to the task's tests
+    or solution.
+    """
+    def wrap(func: Callable[..., Any]) -> Tool:
+        return Tool(name or func.__name__, func, host_fn=lambda args, task: str(func(**args)))
+    return wrap(fn) if fn is not None else wrap
+
+
+def resolve_tool(spec: str | Tool) -> Tool:
+    """A Tool, a built-in tool name, or a plugin: 'module:attribute' / entry point in group forge_rl.tools."""
+    if isinstance(spec, Tool):
+        return spec
+    if spec in TOOLS:
+        return TOOLS[spec]
+    from ..plugins import load_object
+    tool = load_object(spec, "forge_rl.tools")
+    if not isinstance(tool, Tool):
+        raise ValueError(f"{spec!r} is not a forge_rl.agent.tools.Tool (got {type(tool).__name__})")
+    return tool
+
+
+def get_tools(names: list[str | Tool] | list[str]) -> list[Tool]:
+    tools = [resolve_tool(name) for name in names]
+    seen: set[str] = set()
+    for tool in tools:
+        if tool.name in seen:
+            raise ValueError(f"two tools are named {tool.name!r}")
+        seen.add(tool.name)
+    return tools
 
 
 # ------------------------------------------------------------------ schemas
@@ -178,6 +254,8 @@ def build_schema(fn: Callable[..., Any]) -> dict[str, Any]:
     properties: dict[str, Any] = {}
     required: list[str] = []
     for name, param in inspect.signature(fn).parameters.items():
+        if name == "self":
+            continue
         prop = _json_type(param.annotation)
         if name in arg_docs:
             prop["description"] = arg_docs[name]
@@ -194,7 +272,9 @@ def build_schema(fn: Callable[..., Any]) -> dict[str, Any]:
 
 def schema_for(tool: Tool) -> dict[str, Any]:
     """The schema the model sees; identical to what TRL derives from TerminalEnv's method."""
-    return build_schema(tool.schema_fn)
+    schema = build_schema(tool.schema_fn)
+    schema["function"]["name"] = tool.name
+    return schema
 
 
 def tool_schemas(names: list[str] | None = None) -> list[dict[str, Any]]:
@@ -232,14 +312,33 @@ def format_observation(result: ExecResult, max_chars: int) -> str:
 
 
 # ------------------------------------------------------------------ dispatch
-def prepare_call(call: dict[str, Any], enabled: list[str]) -> tuple[Tool, str, str]:
-    """Validate a parsed tool call. Returns (tool, shell command, logged text) or raises ToolError."""
+def bind_arguments(tool: Tool, args: dict[str, Any]) -> dict[str, Any]:
+    """Check the model's arguments against the tool's signature and fill in defaults."""
+    try:
+        bound = inspect.signature(tool.schema_fn).bind(**args)
+    except TypeError as exc:
+        raise ToolError(f"{tool.name}: {exc}") from exc
+    bound.apply_defaults()
+    return dict(bound.arguments)
+
+
+def prepare_call(call: dict[str, Any], tools: dict[str, Tool]) -> tuple[Tool, dict[str, Any]]:
+    """Validate a parsed tool call against the agent's tools. Returns (tool, arguments) or raises ToolError."""
     fn = call.get("function", {}) if isinstance(call, dict) else {}
     name, args = fn.get("name"), fn.get("arguments") or {}
-    if name not in enabled or name not in TOOLS:
-        raise ToolError(f"Tool {name} not found. Available tools: {', '.join(enabled)}.")
+    if name not in tools:
+        raise ToolError(f"Tool {name} not found. Available tools: {', '.join(tools)}.")
     if not isinstance(args, dict):
         raise ToolError("tool arguments must be a JSON object")
-    tool = TOOLS[name]
-    command, logged = tool.build(args)
-    return tool, command, logged
+    tool = tools[name]
+    return tool, bind_arguments(tool, args)
+
+
+def host_call(tool: Tool, args: dict[str, Any], task: Any, max_chars: int) -> tuple[str, str]:
+    """Run a host tool; errors become text for the model. Returns (observation, logged text)."""
+    assert tool.host_fn is not None
+    logged = f"{tool.name} {json.dumps(args, ensure_ascii=False)[:300]}"
+    try:
+        return truncate_middle(str(tool.host_fn(args, task)), max_chars), logged
+    except Exception as exc:
+        return f"error: {type(exc).__name__}: {exc}", logged

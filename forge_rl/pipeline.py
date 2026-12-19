@@ -27,6 +27,7 @@ import yaml
 
 from .agent.loop import read_jsonl, run_episodes, write_jsonl
 from .agent.policies import make_local_policy, make_teacher_policy
+from .agents import load_agent
 from .config import ForgeConfig, detect_gpus, load_config, resolve_auto_model
 from .env.docker import ImageCache
 from .env.runtime import SandboxFactory
@@ -138,6 +139,11 @@ def _config_for_run(cfg: ForgeConfig) -> dict[str, Any]:
 
 
 # --------------------------------------------------------------- context
+
+def _agent_meta(cfg: ForgeConfig) -> dict[str, Any]:
+    agent = load_agent(cfg)
+    return {"agent": agent.describe()["agent"], "tools": agent.tool_names}
+
 @dataclass
 class Context:
     """Injection points (tests replace Docker and the model with fakes)."""
@@ -188,7 +194,7 @@ class Context:
         from .replay.store import record_from_trajectory
         store.add(record_from_trajectory(t, run=run.name, source=source, task_hash=t.task_hash, policy_step=step,
                                          meta={"temperature": cfg.eval.temperature if source == "eval"
-                                               else cfg.agent.temperature, "tools": cfg.agent.tools})
+                                               else cfg.agent.temperature, **_agent_meta(cfg)})
                   for t in trajectories)
 
     def release(self) -> None:
@@ -332,8 +338,8 @@ def stage_warmup(cfg: ForgeConfig, run: Run, ctx: Context) -> str:
         run.save()
         raise _Skip(info["reason"])
     ctx.release()
-    adapter = run_sft(cfg, to_sft_rows(examples, cfg.chat_template_kwargs(), cfg.agent.tools), run.state["model"], out / "sft",
-                      log=ctx.log)
+    rows = to_sft_rows(examples, cfg.chat_template_kwargs(), load_agent(cfg).tool_schemas())
+    adapter = run_sft(cfg, rows, run.state["model"], out / "sft", log=ctx.log)
     merged = merge_adapter(run.state["model"], adapter, out / "merged")
     run.state["policy_base"] = str(merged)
     info["ran"] = True

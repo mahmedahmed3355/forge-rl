@@ -20,11 +20,11 @@ from typing import Any
 from ..config import ForgeConfig
 from ..env.docker import ImageCache, SandboxError
 from ..env.runtime import SandboxFactory, TaskRuntime, VerifyResult
-from ..reward import score
+from ..reward import load_shaping, score, shaping_deltas
 from ..tasks.model import Task
 from .hacking import scan_commands
 from .policies import PolicyReply
-from .tools import ToolError, build_messages, prepare_call, tool_schemas
+from .tools import ToolError, host_call, prepare_call
 
 DONE = "done"                    # the model stopped calling tools
 MAX_TURNS = "max_turns"
@@ -83,12 +83,15 @@ def read_jsonl(path: Path) -> list[Trajectory]:
 
 class _Episode:
     def __init__(self, task: Task, attempt: int, cfg: ForgeConfig, images: ImageCache,
-                 factory: SandboxFactory | None):
+                 factory: SandboxFactory | None, agent: Any, shaping: list[Any]):
         self.task = task
         self.attempt = attempt
         self.cfg = cfg
+        self.agent = agent
+        self.tools = agent.tools_by_name()
+        self.shaping = shaping
         self.runtime = TaskRuntime(task, cfg, images, factory)
-        self.messages = build_messages(task, cfg.agent.system_prompt)
+        self.messages = agent.build_messages(task)
         self.commands: list[str] = []
         self.turns = 0
         self.termination: str | None = None
@@ -109,14 +112,22 @@ class _Episode:
             self.finish(SANDBOX_ERROR, str(exc)[-2000:])
 
     def execute(self, calls: list[dict[str, Any]]) -> None:
-        if self.turns >= self.cfg.agent.max_turns:
+        if self.turns >= self.agent.max_turns:
             self.finish(MAX_TURNS)
             return
         self.turns += 1
+        limit = self.cfg.agent.max_output_chars
         for call in calls:
             name = (call.get("function") or {}).get("name") if isinstance(call, dict) else None
             try:
-                tool, command, logged = prepare_call(call, self.cfg.agent.tools)
+                tool, args = prepare_call(call, self.tools)
+                if tool.host_fn is not None:
+                    content, logged = host_call(tool, args, self.task, limit)
+                    self.commands.append(logged)
+                    self.messages.append({"role": "tool", "name": tool.name, "content": content})
+                    continue
+                assert tool.build is not None
+                command, logged = tool.build(args)
             except ToolError as exc:
                 self.messages.append({"role": "tool", "name": name or "unknown",
                                       "content": json.dumps({"error": str(exc)})})
@@ -131,8 +142,7 @@ class _Episode:
             except (SandboxError, OSError) as exc:
                 self.finish(SANDBOX_ERROR, str(exc)[-2000:])
                 return
-            self.messages.append({"role": "tool", "name": tool.name,
-                                  "content": tool.render(result, self.cfg.agent.max_output_chars)})
+            self.messages.append({"role": "tool", "name": tool.name, "content": tool.show(result, limit)})
 
     def grade(self) -> VerifyResult:
         try:
@@ -144,12 +154,13 @@ class _Episode:
 
     def to_trajectory(self, verdict: VerifyResult, policy_name: str, threshold: float) -> Trajectory:
         flags = scan_commands(self.commands)
-        record = score(verdict, flags, self.cfg.reward.penalize_hacking)
+        deltas = shaping_deltas(self.shaping, self.task, verdict, self.commands)
+        record = score(verdict, flags, self.cfg.reward.penalize_hacking, deltas)
         return Trajectory(
             task_id=self.task.id, split=self.task.split, category=self.task.category, attempt=self.attempt,
             policy=policy_name, messages=self.messages, commands=self.commands, turns=self.turns,
             termination=self.termination or DONE, reward=record.final,
-            success=record.final >= threshold - 1e-9, verifier_reward=record.verifier,
+            success=record.verifier >= threshold - 1e-9 and not record.penalized, verifier_reward=record.verifier,
             penalty=record.penalty, reward_reasons=record.reasons, verify=verdict.to_dict(),
             flags=flags, prompt_tokens=self.prompt_tokens,
             completion_tokens=self.completion_tokens, duration_sec=round(time.monotonic() - self.started, 2),
@@ -179,10 +190,13 @@ def generate_safely(policy: Any, conversations: list[list[dict[str, Any]]], tool
 
 def run_episodes(jobs: list[tuple[Task, int]], policy: Any, cfg: ForgeConfig, *,
                  images: ImageCache | None = None, sandbox_factory: SandboxFactory | None = None,
-                 on_done: Callable[[Trajectory], None] | None = None) -> list[Trajectory]:
+                 on_done: Callable[[Trajectory], None] | None = None, agent: Any = None) -> list[Trajectory]:
     """Run (task, attempt) jobs to completion and return their graded trajectories."""
+    from ..agents import load_agent
     images = images or ImageCache(cfg.sandbox.docker_bin)
-    tools = tool_schemas(cfg.agent.tools)
+    agent = agent or load_agent(cfg)
+    shaping = load_shaping(cfg.reward.shaping)
+    tools = agent.tool_schemas()
     limit = max(1, cfg.sandbox.max_concurrency)
     threshold = cfg.eval.success_threshold
     queue = deque(jobs)
@@ -213,7 +227,7 @@ def run_episodes(jobs: list[tuple[Task, int]], policy: Any, cfg: ForgeConfig, *,
             fresh: list[_Episode] = []
             while queue and len(active) + len(fresh) < limit:
                 task, attempt = queue.popleft()
-                fresh.append(_Episode(task, attempt, cfg, images, sandbox_factory))
+                fresh.append(_Episode(task, attempt, cfg, images, sandbox_factory, agent, shaping))
                 created.append(fresh[-1])
             list(pool.map(lambda e: e.start(), fresh))
             for episode in fresh:

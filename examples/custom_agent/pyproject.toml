@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "forge-example-agent"
+version = "0.1.0"
+description = "Example forge-rl plugin: a custom agent, two tools and a reward-shaping function"
+requires-python = ">=3.10"
+dependencies = ["terminal-forge-rl>=0.3.0"]
+
+# These names can be used directly in forge.yaml once the package is installed:
+#   agent: {type: careful, tools: [run_command, search_code, calculator]}
+#   reward: {shaping: [fewer_turns]}
+[project.entry-points."forge_rl.agents"]
+careful = "forge_example_agent.agent:CarefulAgent"
+
+[project.entry-points."forge_rl.tools"]
+search_code = "forge_example_agent.tools:search_code"
+calculator = "forge_example_agent.tools:calculator"
+
+[project.entry-points."forge_rl.rewards"]
+fewer_turns = "forge_example_agent.rewards:fewer_turns"
+
+[tool.setuptools]
+packages = ["forge_example_agent"]

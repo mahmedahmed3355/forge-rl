@@ -15,10 +15,14 @@ flowchart LR
     T1 & T2 --> V
     Y --> Pipeline
 
+    AG[agents.py<br/>Agent: prompt · tools · turns<br/>built-in or plugin]
+    PL[plugins.py<br/>module:attr · entry points]
+
     subgraph Agent["agent/"]
         L[loop.py<br/>batched multi-turn loop]
         P[policies.py<br/>vLLM / HF / OpenAI-compatible]
-        TL[tools.py<br/>tool registry]
+        TL[tools.py<br/>sandbox + host tools]
+        PA[parsing.py<br/>hermes · qwen3_coder · mistral · json]
     end
 
     subgraph Sandbox["env/"]
@@ -32,7 +36,12 @@ flowchart LR
 
     B & C & E --> L
     W --> L
+    Y --> AG
+    PL --> AG
+    AG --> L
+    AG --> TE
     L --> P
+    P --> PA
     L --> TL
     L --> RT
     G --> TRL --> TE --> RT
@@ -48,23 +57,25 @@ flowchart LR
 
 1. `TaskRuntime.start()` builds (once) and starts the task image as a fresh container with the security
    profile, resource limits and network mode of the task.
-2. The policy proposes tool calls; `agent/tools.py` turns each call into a shell command; the runtime runs
-   it with per-command and per-episode time limits, as the task's agent user.
+2. The agent (`agents.py`, built-in or a plugin) builds the starting conversation and supplies the tools.
+   The policy proposes tool calls; arguments are checked against each tool's signature; a sandbox tool
+   becomes a shell command that the runtime runs with per-command and per-episode time limits, as the
+   task's agent user; a host tool runs in the forge process.
 3. When the agent stops (or runs out of turns or time), grading starts:
    * **shared verifier** (Harbor default): every process the agent left running is killed, `tests/` is
      copied to `/tests`, and `bash /tests/test.sh` runs as the verifier user.
    * **separate verifier** (`[verifier].environment_mode = "separate"`): only the task's declared
      `artifacts` are copied out, the agent's container is removed, and the tests run in a fresh container.
-4. `reward.score()` turns the verifier result and the reward-hacking flags into the final reward, the same
-   way for training and evaluation.
+4. `reward.score()` turns the verifier result, optional shaping deltas and the reward-hacking flags into
+   the final reward, the same way for training and evaluation.
 5. The container is removed. A `finally` block, an `atexit` hook and SIGTERM handling make sure no
    container survives an interrupted run; `forge cleanup` removes leftovers of a killed process.
 
 ## Training
 
-`train/grpo.py` hands TRL a dataset of `{prompt, task_id}` rows and `TerminalEnv` as
-`environment_factory`. TRL runs the multi-turn loop with vLLM, calls the tool methods (generated from the
-same tool registry), masks tool-output tokens out of the loss, and calls `get_reward()`, which grades the
+`train/grpo.py` hands TRL a dataset of `{prompt, task_id}` rows (prompts from the agent's
+`build_messages`) and `TerminalEnv` as `environment_factory`. TRL runs the multi-turn loop with vLLM, calls
+the tool methods (generated from the agent's tools, with identical schemas), masks tool-output tokens out of the loss, and calls `get_reward()`, which grades the
 episode with the same runtime and reward policy as evaluation. Each rollout is logged to
 `grpo/rollouts.jsonl` (reward breakdown, commands, flags, timing), and a callback writes throughput and GPU
 memory to `grpo/diagnostics.jsonl`.

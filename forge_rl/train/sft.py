@@ -34,8 +34,12 @@ def select_examples(trajectories: list[Trajectory], max_per_task: int = 2) -> li
 
 
 def to_sft_rows(trajectories: list[Trajectory], chat_template_kwargs: dict[str, Any],
-                tool_names: list[str] | None = None) -> list[dict[str, Any]]:
-    tools = json.dumps(tool_schemas(tool_names))
+                tools_spec: list[Any] | None = None) -> list[dict[str, Any]]:
+    """tools_spec: the agent's tool schemas (Agent.tool_schemas()) or tool names."""
+    schemas = tools_spec or []
+    if not schemas or isinstance(schemas[0], str):
+        schemas = tool_schemas(schemas or None)
+    tools = json.dumps(schemas)
     rows = []
     for t in trajectories:
         messages = []

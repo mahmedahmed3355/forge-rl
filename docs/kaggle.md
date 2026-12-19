@@ -1,5 +1,10 @@
 # Training on Kaggle (or Colab) with a remote Docker host
 
+> **Status: not working on Kaggle.** In our tests the Kaggle session restarted every time Tailscale
+> started, so the notebook never reached the Docker host. Kaggle does not allow this setup; use a cloud
+> GPU VM instead ([cloud.md](cloud.md)). The remote Docker host itself (`sandbox.docker_host`) works and is
+> tested, so the same scripts are useful wherever the GPU machine may open an SSH connection.
+
 Free notebook GPUs cannot run Docker, and forge-rl runs every agent attempt in a container. The fix:
 train on the notebook's GPU, run the containers on another machine that has Docker (your laptop, a small
 cloud VM, a home server). The two talk over SSH through Tailscale, a free private network, so nothing is

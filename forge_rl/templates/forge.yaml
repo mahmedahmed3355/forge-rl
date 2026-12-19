@@ -6,6 +6,7 @@ model:
   name: auto                 # "auto" picks a Qwen3 size for your GPU, or e.g. Qwen/Qwen3-4B
 
 agent:
+  type: terminal             # or your own agent: plugins:MyAgent (see docs/agents.md)
   max_turns: 30              # commands per episode
   command_timeout_sec: 120
 

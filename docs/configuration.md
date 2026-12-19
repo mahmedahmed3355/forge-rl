@@ -15,18 +15,20 @@ run that is already in progress.
 | `chat_template_kwargs` | `null` | Extra chat-template arguments. `null` disables thinking for Qwen3 (`enable_thinking: false`). |
 | `dtype` | `auto` | `auto`, `bfloat16`, `float16` or `float32`. |
 | `max_model_len` | `32768` | Context length for generation; episodes that outgrow it end as `context_exceeded`. |
+| `tool_parser` | `auto` | How tool calls are read from text when TRL does not know the chat template: `auto`, `hermes`, `qwen3_coder`, `mistral`, `json`. `forge check-model` tells you which one fits. |
 
 ## agent
 
 | key | default | meaning |
 |---|---|---|
-| `max_turns` | `30` | Tool calls per episode (also TRL's `max_tool_calling_iterations`). |
+| `type` | `terminal` | The agent: `terminal` (built-in), `module:Class`, or an installed plugin's name. See [agents.md](agents.md). |
+| `max_turns` | `30` | Tool calls per episode (also TRL's `max_tool_calling_iterations`). An agent class may lower it. |
 | `command_timeout_sec` | `120` | Per-command limit; a timed-out command is killed and reported to the agent. The task's `[agent].timeout_sec` caps the whole episode. |
 | `max_output_chars` | `4000` | Command output shown to the agent (head and tail kept). |
 | `max_tokens_per_turn` | `2048` | Generation limit per assistant turn (evaluation / warm-up). |
 | `temperature` | `0.7` | Sampling temperature for training rollouts and calibration. |
 | `system_prompt` | `null` | Replace the built-in terminal-agent prompt. |
-| `tools` | `[run_command]` | Tools the agent may call: `run_command`, `read_file`, `write_file`. The same list is used in warm-up, training and evaluation. New tools are added in `forge_rl/agent/tools.py` (one schema function + one builder). |
+| `tools` | agent's `default_tools` | Tools the agent may call: `run_command`, `read_file`, `write_file`, or plugin tools (`module:tool`, entry-point names). The same list is used in warm-up, training and evaluation. See [agents.md](agents.md#2-add-tools). |
 
 ## sandbox
 
@@ -96,12 +98,14 @@ used, at most two (the shortest) per task.
 ## reward
 
 One reward policy for training **and** evaluation (`forge_rl/reward.py`): the verifier's reward is
-clamped to [0, 1], then a security penalty applies. Every episode records the raw verifier value, the
+clamped to [0, 1], optional shaping deltas are added (and the result clamped again), then a security
+penalty applies. Every episode records the raw verifier value, the
 penalty, the final reward and the reasons.
 
 | key | default | meaning |
 |---|---|---|
 | `penalize_hacking` | `true` | Final reward 0 when the episode touched the grader's files (`/logs/verifier`, reward files) or the reference solution (`/solution`). |
+| `shaping` | `[]` | Reward-shaping functions (`module:function` or entry-point names) that add a small delta to the verifier reward; the result is clamped to [0, 1] before the security penalty. `success` and pass@k still come from the verifier. See [agents.md](agents.md#3-reward-shaping-optional). |
 
 ## replay
 

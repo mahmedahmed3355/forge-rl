@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.3.0 (unreleased)
+
+### Added
+* **Agent API** (`forge_rl.agents.Agent`): bring your own agent (instructions, task framing, tools, turn
+  budget) with `agent.type: module:Class` or an installed plugin name. The same agent drives evaluation,
+  warm-up data, GRPO prompts and TRL's `max_tool_calling_iterations`.
+* **Plugin tools**: `@sandbox_tool` (runs in the task container, same limits and hacking checks as
+  `run_command`) and `@host_tool` (runs in the forge process); arguments are checked against the signature.
+* **Reward shaping plugins** (`reward.shaping`), applied in the shared reward policy before the security
+  penalty; `success` stays verifier-based.
+* Entry-point groups `forge_rl.agents`, `forge_rl.tools`, `forge_rl.rewards`; complete example package in
+  `examples/custom_agent`; guide in `docs/agents.md`.
+* Tool-call text parsers for Qwen3-Coder XML, Mistral `[TOOL_CALLS]` and plain JSON besides Hermes
+  (`model.tool_parser`, `warmup.teacher.tool_parser`); special tool-call tokens survive decoding.
+* `forge check-model`: chat template, tools rendering, system role, TRL parsing, tool-call round trip,
+  multi-turn prefix, assistant-only loss and context window, from the tokenizer alone.
+* `forge doctor` checks the configured agent, tools and reward shaping.
+
+### Changed
+* `agent.tools` defaults to the agent's own `default_tools`.
+* The `vllm` extra now installs `trl[vllm]`, which pins the vLLM versions TRL's GRPO trainer supports.
+* Stored trajectories record which agent and tools produced them.
+
 ## 0.2.0 (unreleased)
 
 First release as `terminal-forge-rl`.

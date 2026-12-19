@@ -72,7 +72,8 @@ Details: [docs/tasks.md](docs/tasks.md).
 | command | what it does |
 |---|---|
 | `forge init [dir] [--examples]` | create `forge.yaml`, `tasks/train`, `tasks/test` |
-| `forge doctor` | check Docker, GPUs, packages and task folders |
+| `forge doctor` | check Docker, GPUs, packages, task folders and your agent / plugins |
+| `forge check-model [model]` | does this model's chat template work with your agent's tools, TRL and the parsers? (tokenizer only, no GPU) |
 | `forge validate [--split] [--task] [--no-docker]` | prove every task is gradeable (cached per task content) |
 | `forge eval [--model] [--adapter] [--endpoint URL --endpoint-model NAME]` | score any local model, adapter or API model |
 | `forge run [-s key=value ...] [--stages ...]` | the whole pipeline in a new run under `runs/` |
@@ -116,11 +117,42 @@ The reward is the whole training signal, so forge-rl protects it at every step:
 
 See [SECURITY.md](SECURITY.md) for the threat model and its limits.
 
-## Tools
+## Bring your own agent
 
-The agent's tools come from a registry shared by evaluation and training (`agent.tools`):
-`run_command` (default), `read_file` and `write_file`. Adding a tool is one schema function and one
-builder; see [docs/python-api.md](docs/python-api.md#add-a-tool).
+The model is trained inside an **agent**: instructions, task framing, tools and turn budget. The built-in
+terminal agent is the default; yours is a small Python class, used unchanged by evaluation, warm-up and
+GRPO training:
+
+```python
+# plugins.py next to forge.yaml
+from forge_rl.agents import Agent, sandbox_tool, host_tool
+
+@sandbox_tool
+def search_code(pattern: str, path: str = ".") -> str:
+    """Search files for a regular expression.
+
+    Args:
+        pattern: Extended regular expression.
+        path: Where to search.
+    """
+    return f"grep -rnE -- {shlex.quote(pattern)} {shlex.quote(path)} | head -n 200"
+
+class CoderAgent(Agent):
+    default_tools = ["run_command", "read_file", "write_file", search_code]
+    def system_prompt(self, task):
+        return "You are a careful senior engineer..."
+```
+
+```yaml
+agent: {type: plugins:CoderAgent}
+reward: {shaping: [plugins:fewer_turns]}   # optional
+```
+
+Tools run in the task container (`sandbox_tool`) or in the forge process (`host_tool`); reward shaping adds
+small, clamped deltas on top of the verifier; agents, tools and rewards can be shipped as pip packages
+with entry points. Before renting a GPU, `forge check-model <model>` checks that the model's chat template
+renders your tools and that TRL and forge-rl can parse its tool calls (Hermes, Qwen3-Coder XML, Mistral,
+JSON). Full guide: [docs/agents.md](docs/agents.md); complete example: [examples/custom_agent](examples/custom_agent).
 
 ## The report
 
@@ -204,7 +236,7 @@ group size, KL, tools), run several configurations and line them up with `forge 
 ## Documentation
 
 * [Writing tasks](docs/tasks.md) · [Harbor compatibility](docs/harbor-compatibility.md)
-* [Configuration](docs/configuration.md) · [Python API](docs/python-api.md)
+* [Bring your own agent](docs/agents.md) · [Configuration](docs/configuration.md) · [Python API](docs/python-api.md)
 * [Architecture](docs/architecture.md) · [Experiments](docs/experiments.md)
 * [Trajectory store & replay](docs/replay.md)
 * [Google Cloud / AWS](docs/cloud.md) · [Kaggle](docs/kaggle.md) · [Publishing](docs/publishing.md)
@@ -223,11 +255,14 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Status and roadmap
 
-forge-rl 0.2 supports single-container Linux tasks in shared and separate verifier modes. The training
+forge-rl 0.3 supports single-container Linux tasks in shared and separate verifier modes. The training
 stack is tested end to end on CPU with a tiny model in CI; large-scale GPU runs are the next milestone.
 
 Planned:
 
+* **Black-box agents**: train agents with their own loop (CLI agents) through a token-recording,
+  OpenAI-compatible proxy in front of `vllm serve`; automatic vLLM server mode on 2+ GPUs.
+* Learning from stored trajectories: `forge collect --teacher`, `forge learn sft|dpo`, replay in GRPO.
 * **forge-rl engineering benchmark**: held-out task suites for Linux & systems, backend debugging,
   MLOps / infrastructure and CUDA / GPU engineering, with published baselines.
 * Harbor docker-compose environments, multi-step tasks and task MCP servers.
