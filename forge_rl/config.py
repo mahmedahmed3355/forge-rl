@@ -1,0 +1,330 @@
+"""Project configuration.
+
+Every field has a working default, so `forge.yaml` is optional: a user only
+writes the lines they want to change. Unknown keys are rejected with a hint, so
+a typo never silently falls back to a default.
+"""
+from __future__ import annotations
+
+import copy
+import dataclasses
+import difflib
+import os
+import shutil
+import subprocess
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+CONFIG_FILE = "forge.yaml"
+
+
+@dataclass
+class ModelConfig:
+    # "auto" picks a Qwen3 size that fits the detected GPU memory.
+    name: str = "auto"
+    # Extra kwargs for the chat template (e.g. {"enable_thinking": false} for Qwen3).
+    # None means: disable thinking automatically for Qwen3 models.
+    chat_template_kwargs: dict[str, Any] | None = None
+    dtype: str = "auto"  # auto | bfloat16 | float16 | float32
+    max_model_len: int = 32768
+
+
+@dataclass
+class AgentConfig:
+    max_turns: int = 30                # tool calls per episode
+    command_timeout_sec: int = 120     # per command
+    max_output_chars: int = 4000       # observation truncation (head + tail kept)
+    max_tokens_per_turn: int = 2048
+    temperature: float = 0.7
+    system_prompt: str | None = None   # None = built-in terminal-agent prompt
+
+
+@dataclass
+class SandboxConfig:
+    backend: str = "docker"
+    docker_bin: str = "docker"
+    max_concurrency: int = 8           # containers running at the same time
+    default_cpus: float = 2.0
+    default_memory_mb: int = 4096
+    pids_limit: int = 1024
+    # "task" respects each task's network_mode; "none" forces no network for every task.
+    network: str = "task"
+    default_user: str | None = None
+
+
+@dataclass
+class ValidationConfig:
+    oracle_runs: int = 2               # oracle must reach reward 1.0 on every run
+    check_nop: bool = True             # doing nothing must score 0
+    allow_unverified: bool = False     # keep tasks without solution/solve.sh
+    similarity_threshold: float = 0.85 # train/test instruction overlap that counts as contamination
+    use_cache: bool = True
+
+
+@dataclass
+class CalibrationConfig:
+    enabled: bool = True
+    attempts: int = 4
+    drop_always_solved: bool = True    # nothing left to learn
+    drop_never_solved: bool = False    # keep: GRPO samples more often than calibration does
+
+
+@dataclass
+class TeacherConfig:
+    # Any OpenAI-compatible endpoint (vLLM serve, OpenRouter, a provider API...).
+    base_url: str | None = None
+    model: str | None = None
+    api_key_env: str = "OPENAI_API_KEY"
+
+
+@dataclass
+class WarmupConfig:
+    # "auto": run SFT warm-up when calibration shows the base model rarely succeeds.
+    enabled: str = "auto"              # auto | true | false
+    auto_threshold: float = 0.2        # mean train pass rate below which warm-up runs
+    attempts_per_task: int = 4
+    teacher: TeacherConfig = field(default_factory=TeacherConfig)
+    epochs: float = 2.0
+    learning_rate: float = 1.0e-4
+    max_length: int = 16384
+    batch_size: int = 1
+    gradient_accumulation_steps: int = 8
+    assistant_only_loss: bool = True
+
+
+@dataclass
+class LoraConfig:
+    enabled: bool = True
+    r: int = 32
+    alpha: int = 64
+    dropout: float = 0.05
+    target_modules: Any = "all-linear"
+
+
+@dataclass
+class TrainConfig:
+    max_steps: int = 300
+    learning_rate: float = 1.0e-5
+    num_generations: int = 8           # rollouts per task in a GRPO group
+    prompts_per_step: int = 4          # distinct tasks per optimizer step
+    micro_batch_size: int = 4
+    max_completion_length: int = 16384 # all turns + tool outputs of one episode
+    save_steps: int = 25
+    beta: float | None = None          # KL coefficient; None keeps the TRL default
+    use_vllm: bool = True
+    vllm_mode: str = "colocate"        # colocate | server
+    vllm_gpu_memory_utilization: float = 0.35
+    gradient_checkpointing: bool = True
+    mask_truncated_completions: bool = True
+    penalize_hacking: bool = True      # reward 0 when a rollout tampers with the grader
+    report_to: str = "none"            # none | wandb | trackio | tensorboard
+    seed: int = 42
+    lora: LoraConfig = field(default_factory=LoraConfig)
+    # Passed straight to trl.GRPOConfig (escape hatch for anything not covered here).
+    trl_args: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class EvalConfig:
+    attempts: int = 4                  # attempts per test task (pass@k uses these)
+    k: list[int] = field(default_factory=lambda: [1, 4])
+    temperature: float = 0.7
+    success_threshold: float = 1.0
+    backend: str = "auto"              # auto | vllm | hf | openai
+    checkpoint_stride: int = 1         # evaluate every Nth checkpoint (the final one always)
+    bootstrap_samples: int = 2000
+
+
+@dataclass
+class PathsConfig:
+    train_tasks: str = "tasks/train"
+    test_tasks: str = "tasks/test"
+    runs_dir: str = "runs"
+    cache_dir: str = ".forge"
+
+
+@dataclass
+class ForgeConfig:
+    model: ModelConfig = field(default_factory=ModelConfig)
+    agent: AgentConfig = field(default_factory=AgentConfig)
+    sandbox: SandboxConfig = field(default_factory=SandboxConfig)
+    validation: ValidationConfig = field(default_factory=ValidationConfig)
+    calibration: CalibrationConfig = field(default_factory=CalibrationConfig)
+    warmup: WarmupConfig = field(default_factory=WarmupConfig)
+    train: TrainConfig = field(default_factory=TrainConfig)
+    eval: EvalConfig = field(default_factory=EvalConfig)
+    paths: PathsConfig = field(default_factory=PathsConfig)
+    project_dir: str = "."
+
+    # ---------------------------------------------------------------- helpers
+    def resolve(self, relative: str) -> Path:
+        path = Path(relative).expanduser()
+        return path if path.is_absolute() else (Path(self.project_dir) / path).resolve()
+
+    @property
+    def train_dir(self) -> Path:
+        return self.resolve(self.paths.train_tasks)
+
+    @property
+    def test_dir(self) -> Path:
+        return self.resolve(self.paths.test_tasks)
+
+    @property
+    def runs_dir(self) -> Path:
+        return self.resolve(self.paths.runs_dir)
+
+    @property
+    def cache_dir(self) -> Path:
+        return self.resolve(self.paths.cache_dir)
+
+    def chat_template_kwargs(self) -> dict[str, Any]:
+        if self.model.chat_template_kwargs is not None:
+            return dict(self.model.chat_template_kwargs)
+        if "qwen3" in self.model.name.lower():
+            return {"enable_thinking": False}
+        return {}
+
+    def to_dict(self) -> dict[str, Any]:
+        return dataclasses.asdict(self)
+
+
+class ConfigError(ValueError):
+    pass
+
+
+def _apply(target: Any, values: dict[str, Any], where: str) -> None:
+    if not isinstance(values, dict):
+        raise ConfigError(f"{where or 'config'}: expected a mapping, got {type(values).__name__}")
+    known = {f.name: f for f in dataclasses.fields(target)}
+    for key, value in values.items():
+        if key not in known:
+            hint = difflib.get_close_matches(key, known, n=1)
+            suggestion = f" (did you mean '{hint[0]}'?)" if hint else ""
+            raise ConfigError(f"Unknown config key '{where + '.' if where else ''}{key}'{suggestion}")
+        current = getattr(target, key)
+        if dataclasses.is_dataclass(current):
+            _apply(current, value or {}, f"{where}.{key}" if where else key)
+        else:
+            setattr(target, key, copy.deepcopy(value))
+
+
+def load_config(project_dir: str | Path = ".", overrides: dict[str, Any] | None = None,
+                config_file: str | Path | None = None) -> ForgeConfig:
+    """Load `forge.yaml` (optional) from the project directory and apply overrides."""
+    project = Path(project_dir).expanduser().resolve()
+    cfg = ForgeConfig(project_dir=str(project))
+    path = Path(config_file) if config_file else project / CONFIG_FILE
+    if path.is_file():
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        data.pop("project_dir", None)
+        _apply(cfg, data, "")
+    elif config_file:
+        raise ConfigError(f"Config file not found: {path}")
+    if overrides:
+        _apply(cfg, overrides, "")
+    _check(cfg)
+    return cfg
+
+
+def parse_override(text: str) -> dict[str, Any]:
+    """Turn `train.max_steps=50` into {"train": {"max_steps": 50}}."""
+    if "=" not in text:
+        raise ConfigError(f"Override must look like key.sub=value, got {text!r}")
+    dotted, raw = text.split("=", 1)
+    value = yaml.safe_load(raw) if raw.strip() else ""
+    result: dict[str, Any] = {}
+    node = result
+    parts = dotted.strip().split(".")
+    for part in parts[:-1]:
+        node = node.setdefault(part, {})
+    node[parts[-1]] = value
+    return result
+
+
+def merge_overrides(items: list[str]) -> dict[str, Any]:
+    merged: dict[str, Any] = {}
+    for item in items:
+        _deep_merge(merged, parse_override(item))
+    return merged
+
+
+def _deep_merge(base: dict, extra: dict) -> None:
+    for key, value in extra.items():
+        if isinstance(value, dict) and isinstance(base.get(key), dict):
+            _deep_merge(base[key], value)
+        else:
+            base[key] = value
+
+
+def _check(cfg: ForgeConfig) -> None:
+    if cfg.agent.max_turns < 1:
+        raise ConfigError("agent.max_turns must be >= 1")
+    if cfg.train.num_generations < 2:
+        raise ConfigError("train.num_generations must be >= 2 (GRPO compares rollouts within a group)")
+    if cfg.eval.attempts < 1:
+        raise ConfigError("eval.attempts must be >= 1")
+    if any(k < 1 or k > cfg.eval.attempts for k in cfg.eval.k):
+        raise ConfigError("every eval.k must be between 1 and eval.attempts")
+    if cfg.sandbox.network not in ("task", "none"):
+        raise ConfigError("sandbox.network must be 'task' or 'none'")
+    if str(cfg.warmup.enabled).lower() not in ("auto", "true", "false"):
+        raise ConfigError("warmup.enabled must be auto, true or false")
+    if cfg.eval.backend not in ("auto", "vllm", "hf", "openai"):
+        raise ConfigError("eval.backend must be auto, vllm, hf or openai")
+
+
+# --------------------------------------------------------------- hardware
+def detect_gpus() -> list[dict[str, Any]]:
+    """Return [{"name": ..., "memory_gb": ...}] without importing torch when possible."""
+    smi = shutil.which("nvidia-smi")
+    if smi:
+        try:
+            out = subprocess.run(
+                [smi, "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
+                capture_output=True, text=True, timeout=15, check=True,
+            ).stdout
+            gpus = []
+            for line in out.strip().splitlines():
+                name, mem = [part.strip() for part in line.rsplit(",", 1)]
+                gpus.append({"name": name, "memory_gb": round(float(mem) / 1024, 1)})
+            return gpus
+        except (subprocess.SubprocessError, ValueError, OSError):
+            pass
+    try:
+        import torch  # noqa: PLC0415
+        if torch.cuda.is_available():
+            return [{"name": torch.cuda.get_device_name(i),
+                     "memory_gb": round(torch.cuda.get_device_properties(i).total_memory / 2**30, 1)}
+                    for i in range(torch.cuda.device_count())]
+    except Exception:  # noqa: BLE001 - torch missing or broken: treat as no GPU
+        pass
+    return []
+
+
+def pick_model_for_gpu(gpus: list[dict[str, Any]]) -> str:
+    """Choose a Qwen3 size that trains with LoRA + colocated vLLM on one GPU."""
+    memory = max((gpu["memory_gb"] for gpu in gpus), default=0)
+    if memory >= 70:
+        return "Qwen/Qwen3-8B"
+    if memory >= 40:
+        return "Qwen/Qwen3-4B"
+    if memory >= 20:
+        return "Qwen/Qwen3-1.7B"
+    return "Qwen/Qwen3-0.6B"
+
+
+def resolve_auto_model(cfg: ForgeConfig) -> str:
+    if cfg.model.name != "auto":
+        return cfg.model.name
+    cfg.model.name = pick_model_for_gpu(detect_gpus())
+    return cfg.model.name
+
+
+def world_size() -> int:
+    try:
+        return max(1, int(os.environ.get("WORLD_SIZE", "1")))
+    except ValueError:
+        return 1

@@ -1,0 +1,30 @@
+# forge-rl project configuration.
+# Every key is optional: delete anything you do not want to change.
+# Full reference: docs/configuration.md
+
+model:
+  name: auto                 # "auto" picks a Qwen3 size for your GPU, or e.g. Qwen/Qwen3-4B
+
+agent:
+  max_turns: 30              # commands per episode
+  command_timeout_sec: 120
+
+sandbox:
+  max_concurrency: 8         # containers running at once
+
+warmup:
+  enabled: auto              # SFT warm-up when the base model rarely succeeds
+  teacher:                   # optional stronger model (any OpenAI-compatible API) for demonstrations
+    base_url: null           # e.g. https://openrouter.ai/api/v1
+    model: null
+    api_key_env: OPENAI_API_KEY
+
+train:
+  max_steps: 300
+  num_generations: 8         # rollouts per task in a GRPO group
+  learning_rate: 1.0e-5
+  report_to: none            # wandb | trackio | tensorboard
+
+eval:
+  attempts: 4                # attempts per held-out task
+  k: [1, 4]

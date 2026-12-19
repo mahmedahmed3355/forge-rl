@@ -1,0 +1,1 @@
+`/app/sales.csv` has a header row and the columns `date,region,amount`. Compute the total of the `amount` column for the region `north` and write only the number, with two decimals (for example `123.40`), to `/app/total.txt`.

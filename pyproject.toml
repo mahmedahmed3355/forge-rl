@@ -1,0 +1,52 @@
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[project]
+name = "forge-rl"
+version = "0.2.0"
+description = "Train terminal agents with reinforcement learning on your own Harbor / Terminal-Bench tasks."
+readme = "README.md"
+requires-python = ">=3.10"
+keywords = ["reinforcement-learning", "agents", "llm", "grpo", "terminal-bench", "harbor", "trl"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = [
+  "typer>=0.12",
+  "rich>=13",
+  "pyyaml>=6",
+  "tomli>=2.0; python_version < '3.11'",
+]
+
+[project.optional-dependencies]
+# Everything needed to collect trajectories with a local model and to train.
+train = [
+  "torch>=2.4",
+  "transformers>=5.2",
+  "trl>=1.20",
+  "peft>=0.13",
+  "accelerate>=1.0",
+  "datasets>=3.0",
+]
+# Fast batched generation for evaluation, calibration and GRPO rollouts.
+vllm = ["vllm>=0.10"]
+dev = ["pytest>=8"]
+all = ["forge-rl[train,vllm,dev]"]
+
+[project.scripts]
+forge = "forge_rl.cli:main"
+
+[project.urls]
+Repository = "https://github.com/mahmedahmed3355/forge-rl"
+
+[tool.hatch.build.targets.wheel]
+packages = ["forge_rl"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+  "docker: needs a running Docker daemon (deselect with -m 'not docker')",
+  "slow: trains tiny models on CPU (minutes)",
+]

@@ -1,0 +1,94 @@
+"""The task contract: a Harbor / Terminal-Bench 2.x task folder.
+
+    <task>/
+    ├── task.toml            # [task] [metadata] [agent] [verifier] [environment] [solution]
+    ├── instruction.md       # what the agent is asked to do
+    ├── environment/         # Dockerfile + files (optional when [environment].docker_image is set)
+    ├── tests/test.sh        # verifier: writes /logs/verifier/reward.txt or reward.json
+    └── solution/solve.sh    # reference (oracle) solution, used only for validation
+
+At runtime (same paths as Harbor): the agent works in the container, then
+`tests/` is copied to `/tests` and `bash /tests/test.sh` runs. The oracle copies
+`solution/` to `/solution` and runs `bash /solution/solve.sh`.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+TESTS_DIR = "/tests"
+SOLUTION_DIR = "/solution"
+LOGS_DIR = "/logs"
+VERIFIER_LOGS = "/logs/verifier"
+AGENT_LOGS = "/logs/agent"
+REWARD_TXT = "/logs/verifier/reward.txt"
+REWARD_JSON = "/logs/verifier/reward.json"
+
+
+@dataclass(frozen=True)
+class Task:
+    id: str
+    split: str
+    path: Path
+    instruction: str
+    # environment
+    docker_image: str | None = None
+    dockerfile_dir: Path | None = None
+    workdir: str | None = None
+    cpus: float | None = None
+    memory_mb: int | None = None
+    gpus: int | None = None
+    network: str = "public"            # no-network | public | allowlist
+    env: dict[str, str] = field(default_factory=dict)
+    build_timeout_sec: float = 600.0
+    # phases
+    agent_timeout_sec: float | None = None
+    agent_user: str | None = None
+    verifier_timeout_sec: float = 600.0
+    verifier_env: dict[str, str] = field(default_factory=dict)
+    verifier_user: str | None = None
+    solution_env: dict[str, str] = field(default_factory=dict)
+    # description
+    name: str = ""
+    category: str = "general"
+    difficulty: str = "unknown"
+    keywords: tuple[str, ...] = ()
+    metadata: dict[str, Any] = field(default_factory=dict)
+    # hashes (for caching validation results and image tags)
+    content_hash: str = ""
+    environment_hash: str = ""
+    # unsupported features are recorded, not silently ignored
+    unsupported: tuple[str, ...] = ()
+
+    @property
+    def tests_dir(self) -> Path:
+        return self.path / "tests"
+
+    @property
+    def test_script(self) -> Path:
+        return self.tests_dir / "test.sh"
+
+    @property
+    def solution_dir(self) -> Path:
+        return self.path / "solution"
+
+    @property
+    def solve_script(self) -> Path:
+        return self.solution_dir / "solve.sh"
+
+    @property
+    def has_solution(self) -> bool:
+        return self.solve_script.is_file()
+
+    @property
+    def image_tag(self) -> str:
+        if self.dockerfile_dir is None and self.docker_image:
+            return self.docker_image
+        slug = re.sub(r"[^a-z0-9_.-]+", "-", self.id.lower()).strip("-.") or "task"
+        return f"forge-rl/{slug[:100]}:{self.environment_hash[:16]}"
+
+    def summary(self) -> dict[str, Any]:
+        return {"id": self.id, "split": self.split, "category": self.category,
+                "difficulty": self.difficulty, "path": str(self.path)}

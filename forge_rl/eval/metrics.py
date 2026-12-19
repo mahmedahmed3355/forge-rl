@@ -1,0 +1,134 @@
+"""Metrics: unbiased pass@k, bootstrap confidence intervals, before/after diffs."""
+from __future__ import annotations
+
+import random
+from collections import Counter, defaultdict
+from math import comb
+from statistics import mean
+from typing import Any, Iterable
+
+from ..agent.loop import Trajectory
+
+
+def pass_at_k(n: int, c: int, k: int) -> float:
+    """Chen et al. (2021) unbiased estimator: P(at least one of k samples succeeds)."""
+    if n <= 0:
+        return 0.0
+    k = min(k, n)
+    if n - c < k:
+        return 1.0
+    return 1.0 - comb(n - c, k) / comb(n, k)
+
+
+def per_task(trajectories: Iterable[Trajectory]) -> dict[str, dict[str, Any]]:
+    grouped: dict[str, list[Trajectory]] = defaultdict(list)
+    for t in trajectories:
+        grouped[t.task_id].append(t)
+    table = {}
+    for task_id, items in sorted(grouped.items()):
+        n = len(items)
+        c = sum(t.success for t in items)
+        table[task_id] = {
+            "task_id": task_id, "category": items[0].category, "n": n, "successes": c,
+            "pass_rate": c / n, "mean_reward": mean(t.reward for t in items),
+            "mean_turns": mean(t.turns for t in items),
+            "terminations": dict(Counter(t.termination for t in items)),
+        }
+    return table
+
+
+def bootstrap_ci(values: list[float], samples: int = 2000, seed: int = 0, alpha: float = 0.05) -> tuple[float, float]:
+    if not values:
+        return (0.0, 0.0)
+    if len(values) == 1:
+        return (values[0], values[0])
+    rng = random.Random(seed)
+    n = len(values)
+    stats = sorted(sum(rng.choice(values) for _ in range(n)) / n for _ in range(samples))
+    lo = stats[int(alpha / 2 * samples)]
+    hi = stats[min(samples - 1, int((1 - alpha / 2) * samples))]
+    return (lo, hi)
+
+
+def summarize(trajectories: list[Trajectory], ks: list[int], bootstrap_samples: int = 2000) -> dict[str, Any]:
+    tasks = per_task(trajectories)
+    if not tasks:
+        return {"tasks": 0}
+    pass_at = {}
+    for k in ks:
+        per = [pass_at_k(row["n"], row["successes"], k) for row in tasks.values()]
+        lo, hi = bootstrap_ci(per, bootstrap_samples)
+        pass_at[f"pass@{k}"] = {"value": mean(per), "ci95": [lo, hi]}
+    by_category: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for row in tasks.values():
+        by_category[row["category"]].append(row)
+    flags = Counter(f["rule"] for t in trajectories for f in t.flags)
+    successes = [t for t in trajectories if t.success]
+    failures = [t for t in trajectories if not t.success]
+    first_words = Counter(_program(c) for t in trajectories for c in t.commands)
+    return {
+        "tasks": len(tasks),
+        "episodes": len(trajectories),
+        **{key: value["value"] for key, value in pass_at.items()},
+        "pass_at": pass_at,
+        "mean_reward": mean(t.reward for t in trajectories),
+        "mean_turns": mean(t.turns for t in trajectories),
+        "mean_turns_success": mean(t.turns for t in successes) if successes else None,
+        "mean_turns_failure": mean(t.turns for t in failures) if failures else None,
+        "mean_completion_tokens": mean(t.completion_tokens for t in trajectories),
+        "mean_duration_sec": mean(t.duration_sec for t in trajectories),
+        "terminations": dict(Counter(t.termination for t in trajectories)),
+        "verifier_errors": sum(1 for t in trajectories if t.verify.get("error")),
+        "hacking_flags": dict(flags),
+        "episodes_with_severe_flags": sum(1 for t in trajectories
+                                          if any(f["severity"] == "severe" for f in t.flags)),
+        "top_programs": first_words.most_common(15),
+        "by_category": {
+            cat: {"tasks": len(rows), "pass@1": mean(r["pass_rate"] for r in rows),
+                  "solved_any": sum(1 for r in rows if r["successes"] > 0)}
+            for cat, rows in sorted(by_category.items())
+        },
+        "per_task": tasks,
+    }
+
+
+def _program(command: str) -> str:
+    """First program of a command line: `cd app && sudo make` -> `make`."""
+    text = command.strip()
+    if text.startswith("cd ") and "&&" in text:
+        text = text.split("&&", 1)[1].strip()
+    if text.startswith("sudo "):
+        text = text[5:].strip()
+    words = text.split()
+    return words[0].split("/")[-1][:30] if words else ""
+
+
+def compare(before: dict[str, Any], after: dict[str, Any], bootstrap_samples: int = 2000,
+            threshold: float = 0.25) -> dict[str, Any]:
+    """Task-level changes plus a paired bootstrap CI on the pass@1 difference."""
+    b_tasks, a_tasks = before.get("per_task", {}), after.get("per_task", {})
+    common = sorted(set(b_tasks) & set(a_tasks))
+    diffs = [a_tasks[t]["pass_rate"] - b_tasks[t]["pass_rate"] for t in common]
+    lo, hi = bootstrap_ci(diffs, bootstrap_samples, seed=1) if diffs else (0.0, 0.0)
+    newly_solved = [t for t in common if b_tasks[t]["successes"] == 0 and a_tasks[t]["successes"] > 0]
+    lost = [t for t in common if b_tasks[t]["successes"] > 0 and a_tasks[t]["successes"] == 0]
+    improved = [t for t in common if a_tasks[t]["pass_rate"] - b_tasks[t]["pass_rate"] >= threshold
+                and t not in newly_solved]
+    regressed = [t for t in common if b_tasks[t]["pass_rate"] - a_tasks[t]["pass_rate"] >= threshold and t not in lost]
+    delta = mean(diffs) if diffs else 0.0
+    if not diffs:
+        verdict = "no overlapping tasks to compare"
+    elif lo > 0:
+        verdict = "improved (95% CI of the change is above zero)"
+    elif hi < 0:
+        verdict = "regressed (95% CI of the change is below zero)"
+    else:
+        verdict = "no significant change (95% CI includes zero)"
+    return {
+        "tasks_compared": len(common),
+        "pass@1_before": before.get("pass@1"), "pass@1_after": after.get("pass@1"),
+        "delta_pass@1": delta, "delta_ci95": [lo, hi], "verdict": verdict,
+        "newly_solved": newly_solved, "no_longer_solved": lost, "improved": improved, "regressed": regressed,
+        "still_unsolved": [t for t in common if b_tasks[t]["successes"] == 0 and a_tasks[t]["successes"] == 0],
+        "always_solved": [t for t in common if b_tasks[t]["pass_rate"] == 1 and a_tasks[t]["pass_rate"] == 1],
+    }

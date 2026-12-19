@@ -1,145 +1,166 @@
-# Forge-RL
+# forge-rl
 
-**Forge-RL** is an extensible RLVR (Reinforcement Learning with Verifiable Rewards) research framework for training language models on engineering tasks with executable verifiers.
+**Train terminal agents with reinforcement learning on your own tasks.**
 
-> Status: functional MVP in active development. Single-turn task loading, model generation, verifier-backed rollouts, GRPO/SFT entry points, and held-out evaluation are implemented. Agentic container environments and production-grade isolation are not yet implemented.
-
-## Architecture
+You put [Harbor](https://harborframework.com) / Terminal-Bench 2.x tasks in two folders, `tasks/train` and
+`tasks/test`. forge-rl does the rest:
 
 ```text
-tasks/train ──► Task Loader ──► Prompt + Agent ──► Completion
-                                                    │
-                                                    ▼
-                                            Task Verifier
-                                                    │
-                                                    ▼
-                                                Reward
-                                                    │
-                                                    ▼
-                                               GRPO update
-
-tasks/eval ──► same rollout/verifier path ──► Pass@k report
+forge run
+  ├─ validate    every task: image builds, oracle scores 1, doing nothing scores 0, no leaks, no train/test overlap
+  ├─ baseline    measure the base model on the held-out test tasks
+  ├─ calibrate   measure the base model on the training tasks, drop tasks with nothing left to learn
+  ├─ warmup      SFT on successful trajectories when the base model rarely succeeds (teacher model or self)
+  ├─ train       multi-turn GRPO with TRL: the agent runs commands in Docker, the task's tests give the reward
+  ├─ evaluate    every checkpoint on the held-out tasks (learning curve)
+  └─ report      what the agent learned, its level now, and how much it improved (HTML + Markdown + JSON)
 ```
 
-## Components
+The weights are updated with TRL's `GRPOTrainer` (LoRA by default). Each rollout gets its own container,
+tool-output tokens are masked out of the loss, and the same prompt, tool and observation format are used
+for warm-up, training and evaluation, so the score measures exactly what training optimises.
 
-| Module | Responsibility |
+## Quick start
+
+```bash
+pip install "forge-rl[train,vllm] @ git+https://github.com/mahmedahmed3355/forge-rl"
+
+forge init my-agent --examples     # project with 3 training + 2 test example tasks
+cd my-agent
+forge doctor                       # Docker, GPU, packages
+forge validate                     # are the tasks gradeable?
+forge run                          # everything, end to end
+forge report --open                # the report of the latest run
+```
+
+Requirements: Linux, Python 3.10+, Docker, and an NVIDIA GPU for the model stages (baseline, warm-up,
+training, evaluation). `forge validate` only needs Docker. For Google Cloud and AWS see
+[docs/cloud.md](docs/cloud.md).
+
+## Your tasks
+
+Each task is a folder in the standard Harbor layout (Terminal-Bench 2.x uses it too):
+
+```text
+my-task/
+├── task.toml            # timeouts, resources, network, metadata (category, difficulty)
+├── instruction.md       # what the agent is asked to do
+├── environment/         # Dockerfile (+ files), or set [environment].docker_image
+├── tests/test.sh        # writes a reward to /logs/verifier/reward.txt (or reward.json)
+└── solution/solve.sh    # reference solution, used only to validate the task
+```
+
+Put training tasks in `tasks/train/` and held-out tasks in `tasks/test/`. Test tasks are only ever scored,
+never trained on. Partial credit is welcome: a reward of 0.5 gives GRPO more signal than a strict 0/1.
+Legacy Terminal-Bench 1.x tasks (`task.yaml`) can be converted with `harbor tasks migrate`.
+Details: [docs/tasks.md](docs/tasks.md).
+
+## Commands
+
+| command | what it does |
 |---|---|
-| `src/task_loader.py` | Parse and validate task packages |
-| `src/agent.py` | Hugging Face and optional vLLM generation adapters |
-| `src/harness.py` | Single-turn rollout and grouped sampling |
-| `src/reward.py` | Execute task verifier and normalize reward |
-| `src/train.py` | TRL GRPO fine-tuning with verifier reward |
-| `src/sft.py` | Optional oracle-based supervised warm-up |
-| `src/evaluate.py` | Held-out Pass@k and per-domain report |
-| `src/env.py` | Reserved for future sandboxed multi-step environments |
+| `forge init [dir] [--examples]` | create `forge.yaml`, `tasks/train`, `tasks/test` |
+| `forge doctor` | check Docker, GPUs, packages and task folders |
+| `forge validate [--split] [--task] [--no-docker]` | prove every task is gradeable (cached per task content) |
+| `forge eval [--model] [--adapter] [--endpoint URL --endpoint-model NAME]` | score any local model, adapter or API model |
+| `forge run [-s key=value ...] [--stages ...]` | the whole pipeline in a new run under `runs/` |
+| `forge resume [run]` | continue an interrupted run (training resumes from its last checkpoint) |
+| `forge status [run]` | stage-by-stage status and live training reward |
+| `forge report [run] [--open]` | rebuild and open the report |
+| `forge export [run] [--push-to-hub user/name]` | merge LoRA into the weights; optionally upload |
+| `forge cleanup` | remove containers left behind by a crash |
 
-## Requirements
+Any config value can be overridden on the command line: `forge run -s train.max_steps=50 -s model.name=Qwen/Qwen3-4B`.
 
-- Python 3.10+
-- PyTorch 2.4+
-- CUDA toolkit and a compatible NVIDIA GPU for CUDA tasks
-- Hugging Face access to the selected model
-- vLLM is optional and used for inference rollouts; GRPO training currently uses the HF backend
+## What validation checks
 
-Install:
+| check | fails when |
+|---|---|
+| structure | `task.toml`, `instruction.md`, `tests/test.sh` or the environment is missing, or the task uses an unsupported feature (docker-compose, multi-step, Windows) |
+| build | the image does not build or pull |
+| oracle | `solution/solve.sh` does not reach reward 1.0 on **every** run (broken or flaky grader) |
+| nop | the tests pass when the agent does nothing (RL would learn to idle) |
+| leakage | the Dockerfile or `environment/` ships the tests or the solution to the agent |
+| contamination | a test task duplicates or nearly duplicates a training task |
 
-```bash
-python -m venv .venv
-source .venv/bin/activate
-pip install -U pip
-pip install -r requirements.txt
-pip install pytest
-```
+Tasks without `solution/solve.sh` are marked *unverified* and excluded unless `validation.allow_unverified: true`.
 
-For CUDA task execution, install the CUDA toolkit matching your driver/PyTorch environment and verify `nvcc` is on PATH.
+## The report
 
-## Task contract
+`runs/<run>/report/report.html` (self-contained, works offline, light and dark) answers three questions:
 
-Each task is a self-contained directory:
-
-```text
-<task_id>/
-├── task.toml
-├── instruction.md
-├── solution/solve.sh       # optional trusted oracle
-└── tests/                  # verifier and supporting files
-```
-
-Example manifest:
-
-```toml
-id = "example-cuda-vecadd"
-domain = "cuda"
-difficulty = "easy"
-split = "train"
-verify_cmd = "bash tests/run_verify.sh"
-oracle_cmd = "bash solution/solve.sh"
-answer_file = "vec_add.cu"
-timeout_seconds = 180
-```
-
-The verifier receives these environment variables:
-
-- `FORGE_ANSWER_PATH`: absolute path to the generated artifact.
-- `FORGE_TASK_ID`: task identifier.
-
-A verifier must exit with status 0 and print a numeric reward in the range [0, 1] as its final non-empty stdout line. A task package is executable code: only run trusted tasks. The current subprocess runner enforces a timeout, **not a security sandbox**. Do not run untrusted task packages on a machine with secrets or privileged access.
-
-## Run
-
-```bash
-# Validate task packages and run unit tests
-pytest -q
-
-# Optional oracle warm-up
-bash scripts/run_sft.sh config/default.yaml
-
-# GRPO fine-tuning
-bash scripts/run_rl.sh config/default.yaml
-
-# Evaluate on held-out tasks (Pass@4 by default)
-bash scripts/run_eval.sh config/default.yaml
-```
-
-To use the CUDA-oriented example configuration:
-
-```bash
-bash scripts/run_rl.sh config/example_cuda.yaml
-```
-
-The CUDA example requires `nvcc` and a usable NVIDIA GPU. The regular Python contract tests do not require a GPU.
+* **How good is it now?** pass@1 and pass@k on held-out tasks with 95% bootstrap confidence intervals,
+  by category and per task.
+* **How much did it improve?** base vs warm-up vs trained, a paired confidence interval on the change,
+  newly solved tasks and regressions, and the learning curve over checkpoints.
+* **What did it learn?** how episodes end (finished / out of turns / timeouts), commands per episode, which
+  programs it reaches for, a before/after trajectory on a newly solved task, training health (reward, groups
+  with no learning signal, KL, entropy) and reward-hacking flags.
 
 ## Configuration
 
-See `config/default.yaml`. Important fields:
+`forge.yaml` is optional; every key has a working default. The most useful ones:
 
-- `model.name`: Hugging Face model id or local model path.
-- `model.backend`: `hf` or `vllm` for inference. GRPO currently requires `hf`.
-- `model.num_samples`: number of completions sampled per prompt.
-- `lora.*`: PEFT LoRA settings.
-- `train.*`: GRPO optimization settings.
-- `paths.*`: train/eval split and output directories.
+```yaml
+model:
+  name: auto                 # picks Qwen3 0.6B/1.7B/4B/8B for your GPU, or any HF model id / path
+agent:
+  max_turns: 30
+  command_timeout_sec: 120
+warmup:
+  enabled: auto              # SFT warm-up when the base model rarely succeeds
+  teacher:                   # optional: stronger model behind any OpenAI-compatible API
+    base_url: https://openrouter.ai/api/v1
+    model: qwen/qwen3-coder
+    api_key_env: OPENROUTER_API_KEY
+train:
+  max_steps: 300
+  num_generations: 8         # rollouts per task in a GRPO group
+  learning_rate: 1.0e-5
+  trl_args: {}               # anything else, passed straight to trl.GRPOConfig
+eval:
+  attempts: 4
+  k: [1, 4]
+```
 
-## Evaluation protocol
+Full reference: [docs/configuration.md](docs/configuration.md).
 
-Training and evaluation tasks must be disjoint. Forge-RL refuses to report a score when the evaluation split is empty. Pass@k marks a task solved if any of its k attempts receives reward 1.0. Reports include task-level results and per-domain breakdowns and are written to `outputs/evaluation.json`.
+## Python API
 
-## Current limitations / roadmap
+```python
+from forge_rl import Forge
 
-- [x] Task manifest and instruction loading
-- [x] HF/vLLM generation adapter
-- [x] Single-turn grouped rollouts
-- [x] Timeout-bounded verifier execution and numeric reward parsing
-- [x] GRPO and SFT training entry points
-- [x] Held-out Pass@k evaluation
-- [ ] Container/OS-level verifier sandbox with CPU, memory, process and filesystem limits
-- [ ] Isolated per-rollout workspaces and artifact provenance
-- [ ] Multi-step Gymnasium environment and tool-use trajectory training
-- [ ] Performance-aware and multi-objective rewards
-- [ ] Experiment tracking, checkpoint evaluation and reproducibility metadata
-- [ ] End-to-end GPU CI
+forge = Forge("my-agent", train={"max_steps": 100})
+report = forge.validate()
+run = forge.run()
+print(forge.summary(run)["insights"])
+```
 
-## Research integrity
+## How training works
 
-A passing verifier is only as trustworthy as its tests. Use independent hidden tests, validate oracle and no-op controls, prevent train/eval contamination, and report uncertainty across seeds. Do not interpret a rising training reward as evidence of generalization without held-out evaluation.
+* `forge_rl/train/terminal_env.py` defines `TerminalEnv`, passed to TRL as `environment_factory`.
+  TRL calls `reset(task_id=...)` for each rollout, exposes `run_command(command)` as the only tool, runs the
+  multi-turn loop (generation with vLLM), and calls `get_reward()` at the end.
+* Containers start lazily on the first command; commands and grading are `async`, so all rollouts of a batch
+  run in parallel. Grading copies `tests/` into the container only after the agent is done, exactly like Harbor.
+* A rollout that touches `/logs/verifier`, the reward files or `/solution` gets reward 0
+  (`train.penalize_hacking`) and is flagged in the report.
+* GPU stages run in separate processes so GPU memory is fully released between the evaluation model,
+  the SFT trainer and the GRPO trainer. With several GPUs, training is launched with `accelerate`.
+
+## Development
+
+```bash
+pip install -e ".[dev]"
+pytest -m "not docker"   # fast tests, no Docker, no GPU
+pytest                   # also the Docker integration tests
+```
+
+## Status and limits
+
+forge-rl 0.2 supports single-container Linux tasks. Not yet supported: docker-compose environments,
+multi-step Harbor tasks, task-level MCP servers, and remote sandboxes (Modal, Daytona, E2B). Containers
+give isolation, not a hardened security boundary: only run task packages you trust.
+
+A passing verifier is only as trustworthy as its tests. Keep test tasks held out, check the validation
+report, and judge progress by the held-out numbers, not by the training reward.

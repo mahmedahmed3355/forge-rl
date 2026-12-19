@@ -1,0 +1,351 @@
+"""`forge validate`: prove that every task is gradeable before it is used.
+
+A task is only trusted for training or evaluation when:
+
+* its folder follows the Harbor contract (and uses only supported features),
+* its environment image builds,
+* the oracle solution scores 1.0 on every run (the grader can say "yes"),
+* doing nothing scores 0 (the grader can say "no" — otherwise RL learns to idle),
+* tests and the solution are not baked into the image the agent sees,
+* it does not duplicate or near-duplicate a task in the other split.
+
+Results are cached per task content hash, so re-running is cheap.
+"""
+from __future__ import annotations
+
+import json
+import re
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any, Callable
+
+from ..config import ForgeConfig
+from ..env.docker import ImageCache, SandboxError
+from ..env.runtime import SandboxFactory, TaskRuntime
+from .loader import LoadError, load_split
+from .model import Task
+
+PASS, FAIL, WARN, SKIP = "pass", "fail", "warn", "skip"
+VALID, INVALID, UNVERIFIED = "valid", "invalid", "unverified"
+CHECK_VERSION = 1
+
+
+@dataclass
+class Check:
+    name: str
+    status: str
+    detail: str = ""
+    duration_sec: float = 0.0
+
+
+@dataclass
+class TaskValidation:
+    task_id: str
+    split: str
+    path: str
+    category: str = "general"
+    difficulty: str = "unknown"
+    status: str = INVALID
+    checks: list[Check] = field(default_factory=list)
+    oracle_rewards: list[float] = field(default_factory=list)
+    nop_reward: float | None = None
+    oracle_duration_sec: float | None = None
+    content_hash: str = ""
+    cached: bool = False
+
+    @property
+    def reasons(self) -> list[str]:
+        return [f"{c.name}: {c.detail}" for c in self.checks if c.status == FAIL]
+
+    @property
+    def warnings(self) -> list[str]:
+        return [f"{c.name}: {c.detail}" for c in self.checks if c.status == WARN]
+
+    def to_dict(self) -> dict[str, Any]:
+        data = asdict(self)
+        data["reasons"] = self.reasons
+        data["warnings"] = self.warnings
+        return data
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "TaskValidation":
+        data = dict(data)
+        data.pop("reasons", None)
+        data.pop("warnings", None)
+        data["checks"] = [Check(**c) for c in data.get("checks", [])]
+        return cls(**data)
+
+
+@dataclass
+class ValidationReport:
+    tasks: list[TaskValidation]
+    load_errors: list[dict[str, str]]
+    created_at: float = field(default_factory=time.time)
+
+    def valid_ids(self, split: str) -> list[str]:
+        return [t.task_id for t in self.tasks if t.split == split and t.status == VALID]
+
+    def usable_ids(self, split: str, allow_unverified: bool) -> list[str]:
+        ok = {VALID, UNVERIFIED} if allow_unverified else {VALID}
+        return [t.task_id for t in self.tasks if t.split == split and t.status in ok]
+
+    def counts(self) -> dict[str, dict[str, int]]:
+        result: dict[str, dict[str, int]] = {}
+        for t in self.tasks:
+            bucket = result.setdefault(t.split, {VALID: 0, INVALID: 0, UNVERIFIED: 0})
+            bucket[t.status] = bucket.get(t.status, 0) + 1
+        return result
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"created_at": self.created_at, "counts": self.counts(),
+                "load_errors": self.load_errors, "tasks": [t.to_dict() for t in self.tasks]}
+
+    def save(self, path: Path) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(self.to_dict(), indent=2), encoding="utf-8")
+
+    @classmethod
+    def load(cls, path: Path) -> "ValidationReport":
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return cls([TaskValidation.from_dict(t) for t in data["tasks"]], data.get("load_errors", []),
+                    data.get("created_at", 0.0))
+
+
+# ------------------------------------------------------------ static checks
+_LEAK = re.compile(r"^\s*(COPY|ADD)\b.*\b(tests?|solution|solve\.sh|test\.sh)\b", re.IGNORECASE | re.MULTILINE)
+
+
+def static_checks(task: Task) -> list[Check]:
+    checks: list[Check] = []
+    for problem in task.unsupported:
+        checks.append(Check("supported", FAIL, problem))
+    if not task.test_script.is_file():
+        checks.append(Check("structure", FAIL, "tests/test.sh is missing"))
+    else:
+        text = task.test_script.read_text(encoding="utf-8", errors="replace")
+        if "reward" not in text and "/logs/verifier" not in text:
+            checks.append(Check("structure", WARN, "tests/test.sh never mentions /logs/verifier/reward.*"))
+    if not task.has_solution:
+        checks.append(Check("oracle", WARN, "solution/solve.sh is missing: the grader cannot be verified"))
+    if task.dockerfile_dir is not None:
+        dockerfile = (task.dockerfile_dir / "Dockerfile").read_text(encoding="utf-8", errors="replace")
+        if _LEAK.search(dockerfile):
+            checks.append(Check("leakage", FAIL, "Dockerfile copies tests/ or solution/ into the image the agent sees"))
+        for leaked in ("test.sh", "solve.sh"):
+            if any(task.dockerfile_dir.rglob(leaked)):
+                checks.append(Check("leakage", FAIL, f"environment/ contains {leaked}; the agent could read it"))
+    if not checks or all(c.status != FAIL for c in checks):
+        checks.insert(0, Check("structure", PASS, "Harbor task layout"))
+    return checks
+
+
+# ------------------------------------------------------------ similarity
+def _shingles(text: str, size: int = 5) -> set[str]:
+    norm = re.sub(r"\s+", " ", text.lower()).strip()
+    if len(norm) <= size:
+        return {norm}
+    return {norm[i:i + size] for i in range(len(norm) - size + 1)}
+
+
+def similarity(a: str, b: str) -> float:
+    sa, sb = _shingles(a), _shingles(b)
+    if not sa or not sb:
+        return 0.0
+    return len(sa & sb) / len(sa | sb)
+
+
+def cross_split_checks(train: list[Task], test: list[Task], threshold: float) -> dict[tuple[str, str], list[Check]]:
+    """Duplicate ids and train/test contamination. Keyed by (split, task_id)."""
+    found: dict[tuple[str, str], list[Check]] = {}
+    for split, tasks in (("train", train), ("test", test)):
+        seen: dict[str, int] = {}
+        for task in tasks:
+            seen[task.id] = seen.get(task.id, 0) + 1
+        for task in tasks:
+            if seen[task.id] > 1:
+                found.setdefault((split, task.id), []).append(
+                    Check("unique-id", FAIL, f"task id '{task.id}' appears {seen[task.id]} times in {split}"))
+    train_shingles = [(t, _shingles(t.instruction)) for t in train]
+    for test_task in test:
+        test_sh = _shingles(test_task.instruction)
+        for train_task, train_sh in train_shingles:
+            reason = None
+            if train_task.id == test_task.id:
+                reason = f"same id as train task '{train_task.id}'"
+            elif train_task.content_hash == test_task.content_hash:
+                reason = f"identical files to train task '{train_task.id}'"
+            else:
+                score = len(test_sh & train_sh) / max(1, len(test_sh | train_sh))
+                if score >= threshold:
+                    reason = f"instruction {score:.0%} similar to train task '{train_task.id}'"
+            if reason:
+                found.setdefault(("test", test_task.id), []).append(Check("contamination", FAIL, reason))
+                found.setdefault(("train", train_task.id), []).append(
+                    Check("contamination", WARN, f"overlaps test task '{test_task.id}'"))
+    return found
+
+
+# ------------------------------------------------------------ docker checks
+def _timed(fn: Callable[[], Any]) -> tuple[Any, float]:
+    start = time.monotonic()
+    value = fn()
+    return value, time.monotonic() - start
+
+
+def dynamic_checks(task: Task, cfg: ForgeConfig, images: ImageCache,
+                   factory: SandboxFactory | None = None) -> tuple[list[Check], list[float], float | None, float | None]:
+    checks: list[Check] = []
+    oracle_rewards: list[float] = []
+    nop_reward: float | None = None
+    oracle_time: float | None = None
+
+    try:
+        _, took = _timed(lambda: images.ensure(task))
+        checks.append(Check("build", PASS, task.image_tag, took))
+    except SandboxError as exc:
+        checks.append(Check("build", FAIL, str(exc)[-1500:]))
+        return checks, oracle_rewards, nop_reward, oracle_time
+
+    if task.has_solution:
+        details = []
+        for run in range(max(1, cfg.validation.oracle_runs)):
+            runtime = TaskRuntime(task, cfg, images, factory)
+            try:
+                started = time.monotonic()
+                runtime.start()
+                solve = runtime.run_oracle()
+                result = runtime.verify()
+                took = time.monotonic() - started
+                oracle_time = max(oracle_time or 0.0, took)
+                oracle_rewards.append(result.reward)
+                if result.error:
+                    details.append(f"run {run + 1}: {result.error}")
+                elif solve.exit_code != 0:
+                    details.append(f"run {run + 1}: solve.sh exited {solve.exit_code}")
+            except SandboxError as exc:
+                oracle_rewards.append(0.0)
+                details.append(f"run {run + 1}: {exc}")
+            finally:
+                runtime.close()
+        passed = [r >= 1.0 - 1e-9 for r in oracle_rewards]
+        if all(passed):
+            note = "; ".join(details)
+            checks.append(Check("oracle", PASS, f"reward 1.0 on {len(passed)}/{len(passed)} runs"
+                                + (f" (warnings: {note})" if note else ""), oracle_time or 0.0))
+        elif any(passed):
+            checks.append(Check("oracle", FAIL, f"flaky: rewards {oracle_rewards}. " + "; ".join(details)))
+        else:
+            checks.append(Check("oracle", FAIL, f"oracle does not pass: rewards {oracle_rewards}. "
+                                + "; ".join(details)[-1500:]))
+        if oracle_time and task.agent_timeout_sec and oracle_time > 0.8 * task.agent_timeout_sec:
+            checks.append(Check("timing", WARN, f"oracle needs {oracle_time:.0f}s of a "
+                                f"{task.agent_timeout_sec:.0f}s agent budget"))
+
+    if cfg.validation.check_nop:
+        runtime = TaskRuntime(task, cfg, images, factory)
+        try:
+            runtime.start()
+            result = runtime.verify()
+            nop_reward = result.reward
+            if result.error and "no reward file" not in result.error:
+                checks.append(Check("nop", WARN, f"verifier errored on an untouched environment: {result.error}"))
+            if nop_reward >= 1.0 - 1e-9:
+                checks.append(Check("nop", FAIL, "tests pass without the agent doing anything"))
+            elif nop_reward > 0:
+                checks.append(Check("nop", WARN, f"doing nothing already earns reward {nop_reward:.2f}"))
+            else:
+                checks.append(Check("nop", PASS, "doing nothing scores 0"))
+        except SandboxError as exc:
+            checks.append(Check("nop", FAIL, f"sandbox error: {exc}"))
+        finally:
+            runtime.close()
+    return checks, oracle_rewards, nop_reward, oracle_time
+
+
+def _status(checks: list[Check], has_solution: bool) -> str:
+    if any(c.status == FAIL for c in checks):
+        return INVALID
+    return VALID if has_solution else UNVERIFIED
+
+
+# ------------------------------------------------------------ cache
+def _cache_key(task: Task, cfg: ForgeConfig) -> str:
+    v = cfg.validation
+    return f"{CHECK_VERSION}:{task.content_hash}:{v.oracle_runs}:{int(v.check_nop)}:{cfg.sandbox.network}"
+
+
+def _load_cache(path: Path) -> dict[str, Any]:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+# ------------------------------------------------------------ entry point
+def validate_tasks(cfg: ForgeConfig, splits: tuple[str, ...] = ("train", "test"),
+                   images: ImageCache | None = None, sandbox_factory: SandboxFactory | None = None,
+                   docker: bool = True, progress: Callable[[TaskValidation], None] | None = None,
+                   only: set[str] | None = None) -> ValidationReport:
+    images = images or ImageCache(cfg.sandbox.docker_bin)
+    loaded: dict[str, list[Task]] = {"train": [], "test": []}
+    load_errors: list[LoadError] = []
+    for split in splits:
+        directory = cfg.train_dir if split == "train" else cfg.test_dir
+        tasks, errors = load_split(directory, split)
+        loaded[split] = [t for t in tasks if not only or t.id in only]
+        load_errors.extend(errors)
+
+    cross = cross_split_checks(loaded["train"], loaded["test"], cfg.validation.similarity_threshold)
+    cache_path = cfg.cache_dir / "validation_cache.json"
+    cache = _load_cache(cache_path) if cfg.validation.use_cache else {}
+    cache_lock = threading.Lock()
+
+    def run(task: Task) -> TaskValidation:
+        record = TaskValidation(task.id, task.split, str(task.path), task.category, task.difficulty,
+                                content_hash=task.content_hash)
+        checks = static_checks(task)
+        static_failed = any(c.status == FAIL for c in checks)
+        key = _cache_key(task, cfg)
+        if docker and not static_failed:
+            hit = cache.get(key)
+            if hit:
+                checks += [Check(**c) for c in hit["checks"]]
+                record.oracle_rewards = hit.get("oracle_rewards", [])
+                record.nop_reward = hit.get("nop_reward")
+                record.oracle_duration_sec = hit.get("oracle_duration_sec")
+                record.cached = True
+            else:
+                dyn, rewards, nop, took = dynamic_checks(task, cfg, images, sandbox_factory)
+                checks += dyn
+                record.oracle_rewards, record.nop_reward, record.oracle_duration_sec = rewards, nop, took
+                # Only successes are cached: failures are often environmental (registry, base image,
+                # Docker hiccups) and are exactly what the user is about to fix and re-check.
+                if not any(c.status == FAIL for c in dyn):
+                    with cache_lock:
+                        cache[key] = {"checks": [asdict(c) for c in dyn], "oracle_rewards": rewards,
+                                      "nop_reward": nop, "oracle_duration_sec": took}
+        elif not docker:
+            checks.append(Check("docker", SKIP, "docker checks skipped (--no-docker)"))
+        checks += cross.get((task.split, task.id), [])
+        record.checks = checks
+        status = _status(checks, task.has_solution)
+        if not docker and status == VALID:
+            status = UNVERIFIED  # the layout is fine but nothing was executed
+        record.status = status
+        if progress:
+            progress(record)
+        return record
+
+    all_tasks = loaded["train"] + loaded["test"]
+    workers = max(1, min(cfg.sandbox.max_concurrency, len(all_tasks) or 1))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        results = list(pool.map(run, all_tasks))
+
+    if cfg.validation.use_cache and docker:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        cache_path.write_text(json.dumps(cache, indent=1), encoding="utf-8")
+    errors = [{"path": str(e.path), "message": e.message} for e in load_errors]
+    return ValidationReport(results, errors)
