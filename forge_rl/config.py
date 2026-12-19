@@ -48,6 +48,9 @@ class AgentConfig:
 class SandboxConfig:
     backend: str = "docker"
     docker_bin: str = "docker"
+    # Run the task containers on another machine: any DOCKER_HOST value, e.g. "ssh://me@100.64.0.5"
+    # (Kaggle / Colab, where Docker cannot run, train on the GPU and use a remote Docker host).
+    docker_host: str | None = None
     max_concurrency: int = 8           # containers running at the same time
     default_cpus: float = 2.0
     default_memory_mb: int = 4096
@@ -147,6 +150,15 @@ class RewardConfig:
 
 
 @dataclass
+class ReplayConfig:
+    # Keep every attempt (evaluation, calibration, warm-up demonstrations, GRPO rollouts) in the
+    # project's trajectory store (paths.trajectory_store) for later learning and analysis.
+    enabled: bool = True
+    capture_grpo: bool = True          # token ids, tool mask and sampling log-probs of every GRPO rollout
+    store_prompt_ids: bool = False     # prompts can be re-tokenized from the messages; ids are large
+
+
+@dataclass
 class EvalConfig:
     attempts: int = 4                  # attempts per test task (pass@k uses these)
     k: list[int] = field(default_factory=lambda: [1, 4])
@@ -163,6 +175,7 @@ class PathsConfig:
     test_tasks: str = "tasks/test"
     runs_dir: str = "runs"
     cache_dir: str = ".forge"
+    trajectory_store: str = ".forge/trajectories"
 
 
 @dataclass
@@ -175,6 +188,7 @@ class ForgeConfig:
     warmup: WarmupConfig = field(default_factory=WarmupConfig)
     train: TrainConfig = field(default_factory=TrainConfig)
     reward: RewardConfig = field(default_factory=RewardConfig)
+    replay: ReplayConfig = field(default_factory=ReplayConfig)
     eval: EvalConfig = field(default_factory=EvalConfig)
     paths: PathsConfig = field(default_factory=PathsConfig)
     project_dir: str = "."
@@ -199,6 +213,10 @@ class ForgeConfig:
     @property
     def cache_dir(self) -> Path:
         return self.resolve(self.paths.cache_dir)
+
+    @property
+    def trajectory_store_dir(self) -> Path:
+        return self.resolve(self.paths.trajectory_store)
 
     def chat_template_kwargs(self) -> dict[str, Any]:
         if self.model.chat_template_kwargs is not None:
@@ -246,6 +264,9 @@ def load_config(project_dir: str | Path = ".", overrides: dict[str, Any] | None 
     if overrides:
         _apply(cfg, overrides, "")
     _check(cfg)
+    if cfg.sandbox.docker_host:
+        # Every docker CLI call (and every subprocess stage) inherits it.
+        os.environ["DOCKER_HOST"] = cfg.sandbox.docker_host
     return cfg
 
 

@@ -18,13 +18,16 @@ from .metrics import summarize
 def evaluate(cfg: ForgeConfig, tasks: list[Task], policy: Any, *, label: str, out_dir: Path,
              attempts: int | None = None, step: int | None = None, images: ImageCache | None = None,
              sandbox_factory: SandboxFactory | None = None,
-             on_done: Callable[[Trajectory], None] | None = None) -> dict[str, Any]:
+             on_done: Callable[[Trajectory], None] | None = None,
+             sink: Callable[[list[Trajectory]], None] | None = None) -> dict[str, Any]:
     if not tasks:
         raise ValueError("no tasks to evaluate; refusing to report a misleading score")
     attempts = attempts or cfg.eval.attempts
     jobs = [(task, attempt) for attempt in range(attempts) for task in tasks]
     started = time.time()
     trajectories = run_episodes(jobs, policy, cfg, images=images, sandbox_factory=sandbox_factory, on_done=on_done)
+    if sink is not None:
+        sink(trajectories)
     ks = sorted({k for k in cfg.eval.k if k <= attempts} | {1})
     summary = summarize(trajectories, ks, cfg.eval.bootstrap_samples)
     summary.update({"label": label, "policy": policy.name, "attempts": attempts, "step": step,

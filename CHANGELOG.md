@@ -24,6 +24,10 @@ First release as `terminal-forge-rl`.
   KL, entropy, gradient norm, throughput, GPU memory, latency breakdown, rollout outcome mix),
   reward-hacking checks.
 * `forge compare` for seed studies and ablations.
+* Trajectory store (`forge traj`): every evaluation, calibration, warm-up and GRPO attempt with task
+  version, reward breakdown, token ids, tool mask and sampling log-probs; safe RFT / DPO exports.
+* Remote Docker host (`sandbox.docker_host`) with Tailscale/SSH setup scripts and a Kaggle notebook.
+* Google Cloud VM script (`scripts/gcp/forge_gcp.sh`).
 * CLI (`init`, `doctor`, `validate`, `eval`, `run`, `resume`, `status`, `report`, `compare`, `export`,
   `cleanup`) and Python API.
 * Docs (English and Arabic), CI (tests, Docker, CPU training smoke test, Harbor contract, lint, types,

@@ -219,6 +219,7 @@ def collect(run_dir: Path) -> dict[str, Any]:
         "unseen_categories": sorted(c for c in ((baseline or {}).get("by_category") or {})
                                     if train_categories and c not in train_categories),
     }
+    data["trajectory_store"] = _store_summary(run_dir, state.get("name") or run_dir.name)
     data["program_shift"] = _program_shift(baseline, final) if baseline and final else []
     if data["comparison"] and data["comparison"]["newly_solved"]:
         data["example"] = _example(run_dir, data["comparison"]["newly_solved"][0])
@@ -253,6 +254,38 @@ def _reward_mix(rollouts: list[dict[str, Any]], buckets: int = 4) -> list[dict[s
                     "partial": sum(0 < r < 1 for r in rewards) / len(rewards),
                     "solved": sum(r >= 1 for r in rewards) / len(rewards)})
     return mix
+
+
+def _store_summary(run_dir: Path, run_name: str) -> dict[str, Any] | None:
+    """What this run added to the project's trajectory store, by source."""
+    try:
+        import yaml
+
+        from ..replay.store import TrajectoryStore
+        config = yaml.safe_load((run_dir / "config.yaml").read_text(encoding="utf-8")) or {}
+        if not (config.get("replay") or {}).get("enabled", True):
+            return None
+        root = Path((config.get("paths") or {}).get("trajectory_store", ""))
+        if not (root / "index.sqlite").is_file():
+            return None
+        store = TrajectoryStore(root)
+        try:
+            rows = store.query(run=run_name, include_severe=True, dedupe=False)
+            total = store.count()
+        finally:
+            store.close()
+    except Exception:
+        return None
+    by_source: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        item = by_source.setdefault(row["source"], {"trajectories": 0, "solved": 0, "with_tokens": 0,
+                                                    "with_logprobs": 0, "tampered": 0})
+        item["trajectories"] += 1
+        item["solved"] += row["success"]
+        item["with_tokens"] += row["has_tokens"]
+        item["with_logprobs"] += row["has_logprobs"]
+        item["tampered"] += row["severe"]
+    return {"store": str(root), "store_total": total, "by_source": by_source}
 
 
 def read_jsonl_dicts(path: Path) -> list[dict[str, Any]]:
@@ -420,6 +453,17 @@ def render_html(data: dict[str, Any]) -> str:
         sections.append("<section><h2>Reward-hacking checks</h2><table><tr><th>flag</th><th>episodes</th></tr>"
                         + "".join(f"<tr><td>{_e(k)}</td><td>{v}</td></tr>" for k, v in flags.most_common())
                         + "</table></section>")
+
+    store = data.get("trajectory_store")
+    if store and store["by_source"]:
+        store_rows = "".join(f"<tr><td>{_e(src)}</td><td>{v['trajectories']}</td><td>{v['solved']}</td>"
+                       f"<td>{v['with_tokens']}</td><td>{v['with_logprobs']}</td><td>{v['tampered']}</td></tr>"
+                       for src, v in sorted(store["by_source"].items()))
+        sections.append("<section><h2>Trajectory store</h2><p class='muted'>Every attempt of this run is kept for "
+                        f"later learning ({store['store_total']} trajectories in the project store). Inspect them with "
+                        "<code>forge traj stats</code> and <code>forge traj show</code>.</p><table><tr><th>source</th>"
+                        "<th>trajectories</th><th>solved</th><th>with token ids</th><th>with log-probs</th>"
+                        f"<th>tampered</th></tr>{store_rows}</table></section>")
 
     val = data.get("validation") or {}
     if val:

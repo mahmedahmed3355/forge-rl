@@ -9,6 +9,7 @@ evaluation model, the SFT trainer and the GRPO trainer.
 """
 from __future__ import annotations
 
+import functools
 import json
 import os
 import shutil
@@ -131,7 +132,7 @@ def _config_for_run(cfg: ForgeConfig) -> dict[str, Any]:
     data = cfg.to_dict()
     data.pop("project_dir", None)
     paths = data["paths"]
-    for key in ("train_tasks", "test_tasks", "runs_dir", "cache_dir"):
+    for key in ("train_tasks", "test_tasks", "runs_dir", "cache_dir", "trajectory_store"):
         paths[key] = str(cfg.resolve(paths[key]))
     return data
 
@@ -145,6 +146,7 @@ class Context:
     policy_factory: Callable[..., Any] | None = None
     log: Callable[[str], None] = print
     _policy: Any = None
+    _store: Any = None
     _policy_key: Any = None
     _adapter: Any = None
     extras: dict[str, Any] = field(default_factory=dict)
@@ -169,6 +171,26 @@ class Context:
             self._policy.temperature = temp   # same weights, different sampling: no reload
         return self._policy
 
+    def store(self, cfg: ForgeConfig) -> Any:
+        """The project's trajectory store (None when replay.enabled is false)."""
+        if not cfg.replay.enabled:
+            return None
+        if self._store is None:
+            from .replay.store import TrajectoryStore
+            self._store = TrajectoryStore(cfg.trajectory_store_dir)
+        return self._store
+
+    def record(self, cfg: ForgeConfig, run: Run, trajectories: list[Any], source: str,
+               step: int | None = None) -> None:
+        store = self.store(cfg)
+        if store is None or not trajectories:
+            return
+        from .replay.store import record_from_trajectory
+        store.add(record_from_trajectory(t, run=run.name, source=source, task_hash=t.task_hash, policy_step=step,
+                                         meta={"temperature": cfg.eval.temperature if source == "eval"
+                                               else cfg.agent.temperature, "tools": cfg.agent.tools})
+                  for t in trajectories)
+
     def release(self) -> None:
         if self._policy is not None:
             close = getattr(self._policy, "close", None)
@@ -177,6 +199,9 @@ class Context:
         self._policy = None
         self._policy_key = None
         self._adapter = None
+        if self._store is not None:
+            self._store.close()
+            self._store = None
 
 
 # ---------------------------------------------------------------- stages
@@ -211,7 +236,8 @@ def stage_baseline(cfg: ForgeConfig, run: Run, ctx: Context) -> str:
         return "already evaluated"
     policy = ctx.policy(cfg, run.state["model"], lora_capable=True)
     summary = evaluate(cfg, run.tasks("test"), policy, label="baseline", out_dir=out, step=0,
-                       images=ctx.images, sandbox_factory=ctx.sandbox_factory)
+                       images=ctx.images, sandbox_factory=ctx.sandbox_factory,
+                       sink=lambda ts: ctx.record(cfg, run, ts, "eval", 0))
     return f"base model pass@1 = {summary['pass@1']:.3f} on {summary['tasks']} test tasks"
 
 
@@ -229,6 +255,7 @@ def stage_calibrate(cfg: ForgeConfig, run: Run, ctx: Context) -> str:
         jobs = [(task, attempt) for attempt in range(cfg.calibration.attempts) for task in tasks]
         trajectories = run_episodes(jobs, policy, cfg, images=ctx.images, sandbox_factory=ctx.sandbox_factory)
         write_jsonl(path, trajectories)
+        ctx.record(cfg, run, trajectories, "calibration", 0)
     table = per_task(trajectories)
     rates = {task_id: row["pass_rate"] for task_id, row in table.items()}
     selected, dropped = [], {}
@@ -289,6 +316,7 @@ def stage_warmup(cfg: ForgeConfig, run: Run, ctx: Context) -> str:
             ctx.log(f"  collecting demonstrations from teacher {teacher.name}")
             jobs = [(task, a) for a in range(cfg.warmup.attempts_per_task) for task in tasks]
             trajectories = run_episodes(jobs, teacher, cfg, images=ctx.images, sandbox_factory=ctx.sandbox_factory)
+            ctx.record(cfg, run, trajectories, "warmup")
         else:
             ctx.log("  no teacher configured: reusing the base model's successful calibration attempts")
             trajectories = read_jsonl(run.dir / "calibration" / "trajectories.jsonl")
@@ -318,7 +346,7 @@ def stage_train(cfg: ForgeConfig, run: Run, ctx: Context) -> str:
     from .train.grpo import train_grpo
     ctx.release()
     final = train_grpo(cfg, run.tasks("train"), run.state["policy_base"], run.dir / "grpo",
-                       images=ctx.images, log=ctx.log)
+                       images=ctx.images, log=ctx.log, run_name=run.name)
     run.state["adapter"] = str(final)
     run.save()
     return f"adapter saved to {final}"
@@ -365,7 +393,8 @@ def stage_evaluate(cfg: ForgeConfig, run: Run, ctx: Context) -> str:
         # Measure the warm-up (SFT) model on its own so the report can separate SFT from RL gains.
         policy = ctx.policy(cfg, run.state["policy_base"], None, lora_capable=True)
         summary = evaluate(cfg, tasks, policy, label="warmup", out_dir=out, step=0,
-                           images=ctx.images, sandbox_factory=ctx.sandbox_factory)
+                           images=ctx.images, sandbox_factory=ctx.sandbox_factory,
+                           sink=lambda ts: ctx.record(cfg, run, ts, "eval", 0))
         lines.append(f"warm-up model: pass@1 {summary['pass@1']:.3f}")
         ctx.log(f"  {lines[-1]}")
     for label, adapter, step in items:
@@ -376,7 +405,8 @@ def stage_evaluate(cfg: ForgeConfig, run: Run, ctx: Context) -> str:
         else:   # full fine-tuning (train.lora.enabled: false): the checkpoint is a whole model
             policy = ctx.policy(cfg, str(adapter), None)
         summary = evaluate(cfg, tasks, policy, label=label, out_dir=out, step=step,
-                           images=ctx.images, sandbox_factory=ctx.sandbox_factory)
+                           images=ctx.images, sandbox_factory=ctx.sandbox_factory,
+                           sink=functools.partial(ctx.record, cfg, run, source="eval", step=step))
         lines.append(f"{label}: pass@1 {summary['pass@1']:.3f}")
         ctx.log(f"  {lines[-1]}")
     return "; ".join(lines) or "all checkpoints already evaluated"

@@ -41,6 +41,7 @@ run that is already in progress.
 | `stop_agent_processes` | `true` | Before grading in the agent's container, kill every process the agent left running, so nothing it controls can rewrite files or the reward while the tests run. A task that needs a live service opts out with `forge_keep_processes = true` in `[metadata]`. |
 | `storage_mb` | `0` | Disk quota per container (`--storage-opt size=`); only works on storage drivers that support quotas (overlay2 on xfs with pquota, btrfs, zfs). |
 | `docker_bin` | `docker` | Docker CLI to call (`podman` works for most tasks). |
+| `docker_host` | `null` | Run the containers on another machine, e.g. `ssh://forge-docker` (sets `DOCKER_HOST`). Used for Kaggle / Colab, see [kaggle.md](kaggle.md). |
 
 ## validation
 
@@ -102,6 +103,16 @@ penalty, the final reward and the reasons.
 |---|---|---|
 | `penalize_hacking` | `true` | Final reward 0 when the episode touched the grader's files (`/logs/verifier`, reward files) or the reference solution (`/solution`). |
 
+## replay
+
+The trajectory store ([replay.md](replay.md)).
+
+| key | default | meaning |
+|---|---|---|
+| `enabled` | `true` | Record every evaluation, calibration, warm-up and GRPO attempt in `paths.trajectory_store`. |
+| `capture_grpo` | `true` | Record GRPO rollouts with completion token ids, tool mask, advantage and sampling log-probs (vLLM). |
+| `store_prompt_ids` | `false` | Also store prompt token ids (large; prompts can be re-tokenized from the messages). |
+
 ## eval
 
 | key | default | meaning |
@@ -115,7 +126,7 @@ penalty, the final reward and the reasons.
 
 ## paths
 
-`train_tasks` (`tasks/train`), `test_tasks` (`tasks/test`), `runs_dir` (`runs`), `cache_dir` (`.forge`).
+`train_tasks` (`tasks/train`), `test_tasks` (`tasks/test`), `runs_dir` (`runs`), `cache_dir` (`.forge`), `trajectory_store` (`.forge/trajectories`).
 
 ## All defaults
 
@@ -137,6 +148,7 @@ agent:
 sandbox:
   backend: docker
   docker_bin: docker
+  docker_host: null
   max_concurrency: 8
   default_cpus: 2.0
   default_memory_mb: 4096
@@ -196,6 +208,10 @@ train:
   trl_args: {}
 reward:
   penalize_hacking: true
+replay:
+  enabled: true
+  capture_grpo: true
+  store_prompt_ids: false
 eval:
   attempts: 4
   k:
@@ -211,4 +227,5 @@ paths:
   test_tasks: tasks/test
   runs_dir: runs
   cache_dir: .forge
+  trajectory_store: .forge/trajectories
 ```

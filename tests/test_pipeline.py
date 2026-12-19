@@ -133,6 +133,17 @@ def test_full_pipeline_with_fakes(tmp_path):
     html = (run.dir / "report" / "report.html").read_text()
     assert "What the agent learned" in html and "<svg" in html and "word-frequency" in html
 
+    # Every evaluation and calibration attempt landed in the project's trajectory store.
+    from forge_rl.replay.store import TrajectoryStore
+    store = TrajectoryStore(cfg.trajectory_store_dir)
+    sources = {r["source"] for r in store.query(run="demo", dedupe=False, include_severe=True)}
+    assert sources == {"eval", "calibration"}
+    steps = {r["policy_step"] for r in store.query(run="demo", sources=["eval"], dedupe=False)}
+    assert steps == {0, 25, 50}
+    assert all(r["split"] == "train" for r in store.training_pool({}, dedupe=False) or [])
+    store.close()
+    assert "Trajectory store" in html
+
     # Resuming does not redo finished stages.
     calls_before = trained.calls
     run_pipeline(run, None, isolate=False, ctx=ctx)

@@ -21,7 +21,7 @@ import yaml
 
 from ..eval.evaluate import load_summary
 
-IGNORED_KEYS = {"paths.runs_dir", "paths.cache_dir", "paths.train_tasks", "paths.test_tasks"}
+IGNORED_KEYS = {"paths.runs_dir", "paths.cache_dir", "paths.train_tasks", "paths.test_tasks", "paths.trajectory_store"}
 
 
 def _flatten(data: dict[str, Any], prefix: str = "") -> dict[str, Any]:

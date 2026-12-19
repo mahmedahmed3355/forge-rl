@@ -22,6 +22,29 @@ Use a deep-learning image with the NVIDIA driver pre-installed:
 * Google Cloud: *Deep Learning VM* (e.g. `common-cu124` family).
 * AWS: *Deep Learning Base OSS Nvidia Driver GPU AMI (Ubuntu 22.04)*.
 
+## Google Cloud in four commands
+
+`scripts/gcp/forge_gcp.sh` wraps the Google Cloud CLI (`gcloud init` first):
+
+```bash
+bash scripts/gcp/forge_gcp.sh quota     # GPU quota in the region (0 = request an increase first)
+bash scripts/gcp/forge_gcp.sh create    # 1x L4 (g2-standard-8), newest Deep Learning VM image, 200 GB
+bash scripts/gcp/forge_gcp.sh setup     # waits for the driver, installs Docker + forge-rl
+bash scripts/gcp/forge_gcp.sh ssh       # then: cd forge-rl && source .venv/bin/activate && tmux new -s forge
+bash scripts/gcp/forge_gcp.sh stop      # stop paying for the GPU (the disk and your runs stay)
+```
+
+Options are environment variables (`FORGE_ZONE`, `FORGE_MACHINE`, `FORGE_SPOT=true` for spot pricing,
+...); see the top of the script.
+
+**Free Trial accounts cannot attach GPUs.** Upgrade the billing account to a paid account (the remaining
+$300 trial credit is kept and spent first), then request quota for *GPUs (all regions)* and *NVIDIA L4
+GPUs* in your region (IAM & Admin → Quotas). Approval can take a while, so request it early. After the
+upgrade, usage beyond the credit is charged to your card: stop the VM when you are not training.
+
+No GPU at all? See [kaggle.md](kaggle.md): train on Kaggle's free GPU with the containers on your own
+machine.
+
 ## Set up the machine
 
 ```bash

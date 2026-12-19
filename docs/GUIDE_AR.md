@@ -116,19 +116,56 @@ eval:
 تقدر تغيّر أي إعداد من سطر الأوامر: `forge run -s train.max_steps=50`.
 كل الإعدادات في [configuration.md](configuration.md).
 
-## على Google Cloud أو AWS
+## مفيش عندك GPU؟
 
-اعمل VM فيها كارت NVIDIA، وبعدين:
+### Kaggle (ببلاش)
+
+Kaggle بيدّيك GPU ببلاش، بس مينفعش تشغّل عليه Docker. الحل إن التدريب يشتغل على الـ GPU بتاع Kaggle، والـ containers تشتغل على جهازك انت. الاتنين بيتكلموا عن طريق SSH جوه شبكة Tailscale خاصة، فمفيش حاجة بتتفتح على النت.
+
+1. على جهازك:
+   ```bash
+   git clone https://github.com/mahmedahmed3355/forge-rl && cd forge-rl
+   ssh-keygen -t ed25519 -N "" -f ~/forge_kaggle
+   bash scripts/remote_docker/host_setup.sh "$(cat ~/forge_kaggle.pub)"
+   ```
+   السكريبت ده بيسطّب Docker وSSH وTailscale لو مش موجودين، وفي الآخر بيطبعلك القيمتين اللي هتحتاجهم في الـ notebook.
+2. من لوحة تحكم Tailscale، اعمل auth key، وعلّم على Reusable وEphemeral.
+3. ارفع `scripts/kaggle/forge_rl_kaggle.ipynb` على Kaggle، وشغّل GPU T4 والإنترنت من الإعدادات.
+4. ضيف الـ secrets دي: `TS_AUTHKEY` و`FORGE_SSH_KEY` و`FORGE_DOCKER_HOST_ADDR` و`FORGE_DOCKER_USER`.
+5. شغّل الخلايا بالترتيب. وخلي جهازك صاحي وعلى النت طول ما التدريب شغال.
+
+التفاصيل في [kaggle.md](kaggle.md).
+
+### Google Cloud بالـ $300
 
 ```bash
-git clone https://github.com/mahmedahmed3355/forge-rl && cd forge-rl
-bash scripts/setup_cloud_vm.sh
-source .venv/bin/activate
-tmux new -s forge
-forge run
+bash scripts/gcp/forge_gcp.sh quota     # تشوف عندك quota للـ GPU ولا لأ
+bash scripts/gcp/forge_gcp.sh create    # VM فيها L4 واحد
+bash scripts/gcp/forge_gcp.sh setup     # يسطّب Docker وforge-rl
+bash scripts/gcp/forge_gcp.sh ssh
+bash scripts/gcp/forge_gcp.sh stop      # بعد ما تخلص، عشان ما تدفعش على الـ GPU وهو مش شغال
 ```
 
-استخدم `tmux` عشان التدريب ميقفش لو الـ SSH فصل. التفاصيل وأنواع المكن في [cloud.md](cloud.md).
+خلي بالك: حساب الـ Free Trial مينفعش يضيف GPU. لازم ترقّيه لـ Paid الأول، والرصيد اللي فاضل مش بيضيع. وبعدها تطلب quota للـ GPU. التفاصيل في [cloud.md](cloud.md).
+
+## مخزن التراجكتوري (Trajectory Store)
+
+كل محاولة الأجنت بيعملها بتتحفظ في مخزن واحد للمشروع كله (`.forge/trajectories`): التقييم، والـ calibration، والـ teacher، وكل rollout في الـ GRPO. ومع كل محاولة بيتحفظ:
+- المحادثة كاملة.
+- تفاصيل الـ reward.
+- إصدار التاسك (hash)، عشان لو التاسك اتعدلت المحاولات القديمة بتاعتها تتعلّم إنها قديمة.
+- في الـ GRPO كمان: الـ token ids والـ tool mask والـ logprobs.
+
+```bash
+forge traj stats                              # كام محاولة وكام نجاح لكل تاسك
+forge traj ls --task fix-script --failed      # المحاولات الفاشلة لتاسك معينة
+forge traj show 3fa2c9                        # محاولة واحدة بالتفصيل
+forge traj export rft.jsonl --format sft      # المحاولات الناجحة للتدريب
+forge traj export prefs.jsonl --format pairs  # أزواج ناجح/فاشل لـ DPO
+```
+
+الـ export بيطلّع بيانات تدريب نضيفة بس: تاسكات الترين، والإصدار الحالي من كل تاسك، من غير محاولات فيها غش، ومن غير تكرار.
+المرحلة الجاية إن الفريم ورك يتعلم من المخزن ده بنفسه. التفاصيل في [replay.md](replay.md).
 
 ## الأوامر
 
@@ -143,5 +180,6 @@ forge run
 | `forge status` | حالة الرن والـ reward أثناء التدريب |
 | `forge report` | يبني التقرير ويفتحه |
 | `forge compare` | يقارن أكتر من رن (seeds أو تجارب مختلفة) |
+| `forge traj` | يعرض ويصدّر المحاولات المحفوظة |
 | `forge export` | يدمج الـ LoRA في الموديل، ويرفعه على Hugging Face لو عايز |
 | `forge cleanup` | يمسح الكونتينرات اللي فضلت بعد crash |

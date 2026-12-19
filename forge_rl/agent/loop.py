@@ -56,6 +56,7 @@ class Trajectory:
     completion_tokens: int = 0
     duration_sec: float = 0.0
     error: str | None = None
+    task_hash: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -152,7 +153,7 @@ class _Episode:
             penalty=record.penalty, reward_reasons=record.reasons, verify=verdict.to_dict(),
             flags=flags, prompt_tokens=self.prompt_tokens,
             completion_tokens=self.completion_tokens, duration_sec=round(time.monotonic() - self.started, 2),
-            error=self.error)
+            error=self.error, task_hash=self.task.content_hash)
 
 
 def generate_safely(policy: Any, conversations: list[list[dict[str, Any]]], tools: list[dict[str, Any]],

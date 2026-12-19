@@ -126,7 +126,7 @@ def _diagnostics_callback(path: Path):
 
 
 def train_grpo(cfg: ForgeConfig, tasks: list[Task], model_path: str, output_dir: Path,
-               images: ImageCache | None = None, log=print) -> Path:
+               images: ImageCache | None = None, log=print, run_name: str | None = None) -> Path:
     """Train a LoRA adapter on top of `model_path`. Returns the final adapter directory."""
     try:
         from datasets import Dataset
@@ -165,13 +165,25 @@ def train_grpo(cfg: ForgeConfig, tasks: list[Task], model_path: str, output_dir:
     lora = cfg.train.lora
     peft_config = LoraConfig(r=lora.r, lora_alpha=lora.alpha, lora_dropout=lora.dropout,
                              target_modules=lora.target_modules, task_type="CAUSAL_LM") if lora.enabled else None
-    trainer = GRPOTrainer(model=model_path, args=args, train_dataset=dataset,
+    trainer_class: type = GRPOTrainer
+    store = None
+    if cfg.replay.enabled and cfg.replay.capture_grpo:
+        from ..replay.capture import capturing_trainer_class
+        from ..replay.store import TrajectoryStore
+        store = TrajectoryStore(cfg.trajectory_store_dir)
+        trainer_class = capturing_trainer_class(GRPOTrainer, store, run_name or output_dir.parent.name,
+                                                cfg.replay.store_prompt_ids, log=log)
+    trainer = trainer_class(model=model_path, args=args, train_dataset=dataset,
                           environment_factory=env_class, peft_config=peft_config,
                           callbacks=[_diagnostics_callback(output_dir / "diagnostics.jsonl")])
     resume = latest_checkpoint(output_dir)
     if resume:
         log(f"[forge] resuming from {resume}")
-    trainer.train(resume_from_checkpoint=str(resume) if resume else None)
+    try:
+        trainer.train(resume_from_checkpoint=str(resume) if resume else None)
+    finally:
+        if store is not None:
+            store.close()
 
     final = output_dir / "final"
     trainer.save_model(str(final))

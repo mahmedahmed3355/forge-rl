@@ -142,3 +142,21 @@ def test_separate_verifier_sees_only_artifacts(project):
         results[name] = t.verifier_reward
     assert results == {"right": 1.0, "tamper": 0.0, "forge": 0.0}
     assert _forge_containers() == 0
+
+
+@pytest.mark.skipif(not __import__("os").environ.get("FORGE_TEST_DOCKER_HOST"),
+                    reason="set FORGE_TEST_DOCKER_HOST (e.g. ssh://forge-docker) to test a remote Docker host")
+def test_remote_docker_host(project, monkeypatch):
+    """Kaggle / Colab mode: containers run on another machine reached through DOCKER_HOST."""
+    import os
+    host = os.environ["FORGE_TEST_DOCKER_HOST"]
+    monkeypatch.setenv("DOCKER_HOST", "")                    # restored after the test
+    cfg = load_config(project, {"sandbox": {"docker_host": host}, "validation": {"use_cache": False}})
+    assert os.environ["DOCKER_HOST"] == host
+    report = validate_tasks(cfg)
+    assert all(t.status == "valid" for t in report.tasks), [(t.task_id, t.reasons) for t in report.tasks]
+    task = next(t for t in load_split(cfg.train_dir, "train")[0] if t.id == "hello-file")
+    [trajectory] = run_episodes([(task, 0)], ScriptedPolicy({"Hello, World!": ["echo 'Hello, World!' > hello.txt"]}),
+                                cfg, images=ImageCache())
+    assert trajectory.reward == 1.0
+    assert _forge_containers() == 0

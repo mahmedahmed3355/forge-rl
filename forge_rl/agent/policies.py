@@ -224,6 +224,8 @@ class VLLMPolicy:
                  max_lora_rank: int = 64):
         from transformers import AutoTokenizer
         from vllm import LLM
+        if dtype == "auto" and not _bf16_capable():
+            dtype = "half"            # e.g. Kaggle / Colab T4 (compute capability 7.5) has no bfloat16
         self.tokenizer = AutoTokenizer.from_pretrained(model_path)
         kwargs: dict[str, Any] = dict(model=model_path, max_model_len=max_model_len,
                                       gpu_memory_utilization=gpu_memory_utilization, dtype=dtype)
@@ -285,6 +287,14 @@ class VLLMPolicy:
                 torch.cuda.empty_cache()
         except Exception:
             pass
+
+
+def _bf16_capable() -> bool:
+    try:
+        import torch
+        return bool(torch.cuda.is_available() and torch.cuda.is_bf16_supported())
+    except Exception:
+        return False
 
 
 # ---------------------------------------------------------------- factory

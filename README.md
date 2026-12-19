@@ -45,8 +45,9 @@ forge report --open                # the report of the latest run
 ```
 
 Requirements: Linux, Python 3.10+, Docker, and an NVIDIA GPU for the model stages (baseline, warm-up,
-training, evaluation). `forge validate` only needs Docker. For Google Cloud and AWS see
-[docs/cloud.md](docs/cloud.md).
+training, evaluation). `forge validate` only needs Docker. GPU options: Google Cloud / AWS
+([docs/cloud.md](docs/cloud.md), with a one-command VM script for Google Cloud) or a free Kaggle GPU with
+the containers on your own machine ([docs/kaggle.md](docs/kaggle.md)).
 
 ## Your tasks
 
@@ -79,6 +80,7 @@ Details: [docs/tasks.md](docs/tasks.md).
 | `forge status [run]` | stage-by-stage status and live training reward |
 | `forge report [run] [--open]` | rebuild and open the report |
 | `forge compare run1 run2 ...` | seed studies (mean ± spread) and ablations (which config keys differ) |
+| `forge traj stats / ls / show / export` | the trajectory store: every attempt ever made, exportable for RFT / DPO |
 | `forge export [run] [--push-to-hub user/name]` | merge LoRA into the weights; optionally upload |
 | `forge cleanup` | remove containers left behind by a crash |
 
@@ -183,6 +185,15 @@ print(forge.summary(run)["insights"])
 * GPU stages run in separate processes so GPU memory is fully released between the evaluation model,
   the SFT trainer and the GRPO trainer. With several GPUs, training is launched with `accelerate`.
 
+## Trajectory store
+
+Every attempt (evaluation, calibration, teacher demonstrations and every GRPO rollout with its token ids,
+tool mask and log-probabilities) is kept in the project's trajectory store, tagged with the task version,
+split, policy and reward breakdown. `forge traj export` produces clean RFT and DPO datasets from it
+(training split, current task versions, no tampered episodes, no duplicates). Learning from the store
+(RFT / DPO rounds, replay inside GRPO with off-policy correction) is the next milestone; see
+[docs/replay.md](docs/replay.md).
+
 ## Experiments
 
 Every run measures the base model, the warm-up model (when warm-up ran), every checkpoint and the final
@@ -195,7 +206,8 @@ group size, KL, tools), run several configurations and line them up with `forge 
 * [Writing tasks](docs/tasks.md) · [Harbor compatibility](docs/harbor-compatibility.md)
 * [Configuration](docs/configuration.md) · [Python API](docs/python-api.md)
 * [Architecture](docs/architecture.md) · [Experiments](docs/experiments.md)
-* [Google Cloud / AWS](docs/cloud.md) · [Publishing](docs/publishing.md)
+* [Trajectory store & replay](docs/replay.md)
+* [Google Cloud / AWS](docs/cloud.md) · [Kaggle](docs/kaggle.md) · [Publishing](docs/publishing.md)
 * [دليل بالعربي](docs/GUIDE_AR.md)
 
 ## Development

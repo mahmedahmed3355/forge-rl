@@ -78,6 +78,7 @@ def make_terminal_env(tasks: dict[str, Task], cfg: ForgeConfig, *, images: Image
             self._lock: asyncio.Lock | None = None
             self._started_at = 0.0
             self._timing = {"start_sec": 0.0, "tools_sec": 0.0, "verify_sec": 0.0}
+            self.last_record: dict[str, Any] | None = None   # read by the GRPO trajectory capture
 
         # -- TRL lifecycle -------------------------------------------------
         def reset(self, task_id: str | None = None, **_: Any) -> None:
@@ -92,6 +93,7 @@ def make_terminal_env(tasks: dict[str, Task], cfg: ForgeConfig, *, images: Image
             self._lock = None
             self._started_at = time.monotonic()
             self._timing = {"start_sec": 0.0, "tools_sec": 0.0, "verify_sec": 0.0}
+            self.last_record = None
             return None                             # the prompt already holds the instruction
 
         async def _start(self, runtime: TaskRuntime) -> bool:
@@ -152,6 +154,8 @@ def make_terminal_env(tasks: dict[str, Task], cfg: ForgeConfig, *, images: Image
                 from ..env.runtime import VerifyResult
                 verdict = VerifyResult(0.0, error=f"environment failed to start: {self._start_error}")
             record = score(verdict, flags, cfg.reward.penalize_hacking)
+            self.last_record = {"task": task, "record": record, "flags": flags, "commands": list(self._commands),
+                                "verdict": verdict}
             _log({"task_id": task.id, "reward": record.final, "verifier_reward": record.verifier,
                   "raw_reward": record.raw, "penalty": record.penalty, "penalized": record.penalized,
                   "reasons": record.reasons, "commands": self._commands, "turns": len(self._commands),

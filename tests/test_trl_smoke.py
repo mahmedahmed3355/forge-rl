@@ -118,3 +118,17 @@ def test_training_stack_end_to_end(tmp_path):
     assert len(rollouts) == 4
     assert any(r["commands"] for r in rollouts)
     assert any(r["reward"] == 1.0 for r in rollouts)
+
+    # Every GRPO rollout was captured with its conversation, tokens and tool mask.
+    from forge_rl.replay.store import TrajectoryStore
+    store = TrajectoryStore(cfg.trajectory_store_dir)
+    captured = store.load(store.query(sources=["grpo"], dedupe=False))
+    store.close()
+    assert len(captured) == 4
+    for record in captured:
+        assert record.completion_ids and len(record.tool_mask) == len(record.completion_ids)
+        assert record.messages[0]["role"] == "system" and record.messages[-1]["role"] == "assistant"
+        assert record.advantage is not None and record.policy_step is not None
+    solved = [r for r in captured if r.success]
+    assert solved and any(m.get("role") == "tool" for m in solved[0].messages)
+    assert 0 in solved[0].tool_mask                       # tool output tokens are marked
