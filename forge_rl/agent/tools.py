@@ -13,6 +13,7 @@ Add a tool by writing one schema function and one `build` function and calling
 from __future__ import annotations
 
 import base64
+import inspect
 import shlex
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -139,25 +140,61 @@ def get_tools(names: list[str]) -> list[Tool]:
 
 
 # ------------------------------------------------------------------ schemas
-_STATIC = {
-    "run_command": {"type": "function", "function": {
-        "name": "run_command",
-        "description": "Run a bash command in the task's Linux terminal and return its exit code and output.",
-        "parameters": {"type": "object", "properties": {"command": {
-            "type": "string", "description": "The bash command to execute, for example `ls -la` or `python3 app.py`."}},
-            "required": ["command"]}}},
-}
+_JSON_TYPES = {str: "string", int: "integer", float: "number", bool: "boolean", list: "array", dict: "object"}
+
+
+def _json_type(annotation: Any) -> dict[str, Any]:
+    if isinstance(annotation, str):                      # postponed annotations ("str")
+        annotation = {"str": str, "int": int, "float": float, "bool": bool, "list": list, "dict": dict}.get(
+            annotation, annotation)
+    if annotation not in _JSON_TYPES:
+        raise TypeError(f"tool parameters must be str, int, float, bool, list or dict, got {annotation!r}")
+    return {"type": _JSON_TYPES[annotation]}
+
+
+def build_schema(fn: Callable[..., Any]) -> dict[str, Any]:
+    """JSON schema from a function's signature and Google-style docstring.
+
+    Produces the same output as `transformers.utils.get_json_schema` for the simple tools used here
+    (checked by tests/test_core.py), so the registry works without transformers installed.
+    """
+    doc = inspect.getdoc(fn) or ""
+    head, _, rest = doc.partition("Args:")
+    description = " ".join(head.split())
+    arg_docs: dict[str, str] = {}
+    current = None
+    for line in rest.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if stripped.endswith(":") and stripped[:-1] in ("Returns", "Raises", "Yields"):
+            break
+        name, sep, text = stripped.partition(":")
+        if sep and name.isidentifier() and name in inspect.signature(fn).parameters:
+            current = name
+            arg_docs[name] = text.strip()
+        elif current:
+            arg_docs[current] = f"{arg_docs[current]} {stripped}"
+    properties: dict[str, Any] = {}
+    required: list[str] = []
+    for name, param in inspect.signature(fn).parameters.items():
+        prop = _json_type(param.annotation)
+        if name in arg_docs:
+            prop["description"] = arg_docs[name]
+        properties[name] = prop
+        if param.default is inspect.Parameter.empty:
+            required.append(name)
+    function: dict[str, Any] = {"name": fn.__name__, "description": description,
+                                "parameters": {"type": "object", "properties": properties, "required": required}}
+    returns = inspect.signature(fn).return_annotation
+    if returns is not inspect.Signature.empty:
+        function["return"] = _json_type(returns)
+    return {"type": "function", "function": function}
 
 
 def schema_for(tool: Tool) -> dict[str, Any]:
-    """The schema TRL derives from TerminalEnv's method (transformers.get_json_schema)."""
-    try:
-        from transformers.utils import get_json_schema
-        return get_json_schema(tool.schema_fn)
-    except Exception:
-        if tool.name in _STATIC:
-            return _STATIC[tool.name]
-        raise
+    """The schema the model sees; identical to what TRL derives from TerminalEnv's method."""
+    return build_schema(tool.schema_fn)
 
 
 def tool_schemas(names: list[str] | None = None) -> list[dict[str, Any]]:

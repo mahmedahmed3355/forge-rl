@@ -246,3 +246,23 @@ def test_versions_agree():
     root = Path(__file__).resolve().parents[1]
     version = re.search(r'^version = "(.+)"', (root / "pyproject.toml").read_text(), re.MULTILINE).group(1)
     assert version == forge_rl.__version__
+
+
+def test_tool_schemas_work_without_transformers(monkeypatch):
+    import sys
+
+    from forge_rl.agent.tools import TOOLS, tool_schemas
+    monkeypatch.setitem(sys.modules, "transformers", None)       # simulate a base install
+    monkeypatch.setitem(sys.modules, "transformers.utils", None)
+    schemas = tool_schemas(list(TOOLS))
+    assert [s["function"]["name"] for s in schemas] == ["run_command", "read_file", "write_file"]
+    assert schemas[2]["function"]["parameters"]["required"] == ["path", "content"]
+
+
+def test_tool_schemas_match_transformers():
+    import pytest
+
+    from forge_rl.agent.tools import TOOLS, schema_for
+    utils = pytest.importorskip("transformers.utils")
+    for tool in TOOLS.values():      # what training (TRL) sees == what evaluation sends
+        assert schema_for(tool) == utils.get_json_schema(tool.schema_fn)
