@@ -294,7 +294,7 @@ group size, KL, tools), run several configurations and line them up with `forge 
 * [Architecture](docs/architecture.md) · [Experiments](docs/experiments.md)
 * [Trajectory store & replay](docs/replay.md)
 * [Google Cloud / AWS](docs/cloud.md) · [Kaggle](docs/kaggle.md) · [Publishing](docs/publishing.md)
-* [الدليل العربي المختصر](docs/GUIDE_AR.md) · [Tutorial عملي شامل بالعربي](docs/TUTORIAL_AR.md)
+* [Arabic quick guide](docs/GUIDE_AR.md) · [Arabic hands-on tutorial](docs/TUTORIAL_AR.md) · [English hands-on tutorial](docs/TUTORIAL_EN.md)
 
 ## Development
 
