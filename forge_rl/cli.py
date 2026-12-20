@@ -21,6 +21,18 @@ app = typer.Typer(add_completion=False, no_args_is_help=True, rich_markup_mode="
                   help="forge-rl: train terminal agents with reinforcement learning on your own tasks.")
 console = Console()
 
+
+def _show_version(value: bool) -> None:
+    if value:
+        print(f"forge-rl {__version__}")
+        raise typer.Exit()
+
+
+@app.callback()
+def _main(version: bool = typer.Option(False, "--version", callback=_show_version, is_eager=True,
+                                       help="Show the version and exit.")) -> None:
+    """forge-rl: train terminal agents with reinforcement learning on your own tasks."""
+
 ProjectOpt = typer.Option(".", "--project", "-p", help="Project directory (contains forge.yaml and tasks/).")
 SetOpt = typer.Option(None, "--set", "-s", help="Override a config value, e.g. -s train.max_steps=50 (repeatable).")
 
