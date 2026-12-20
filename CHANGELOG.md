@@ -33,7 +33,20 @@
 * `train.curriculum: learnability`: adaptive task sampling during GRPO from live success rates, consistent
   across ranks, logged to `grpo/curriculum.jsonl`.
 
+* Harbor features used by real task suites: image `ENTRYPOINT`s are kept (keep-alive as the command);
+  `[environment].healthcheck`; task MCP servers through the agent tools `mcp_list_tools` / `mcp_call_tool`
+  (streamable HTTP and stdio, client runs inside the container); per-phase network policies (`[agent]` and
+  `[verifier]` overrides, `[verifier.environment]` network and resources for the separate verifier, a shared
+  verifier that must be offline gets the container disconnected); whole-GPU allocation for task containers
+  (`sandbox.task_gpus`), with GPU tasks *unverified* instead of failing where no GPUs are available.
+
 ### Changed
+* `network_mode = "allowlist"` now fails closed (no network) instead of running with full network;
+  `forge validate` warns when allowed hosts are listed.
+* Processes alive when the environment is ready (after the healthcheck) are kept by the stray-process sweep
+  before grading, not only PID 1's children.
+* The reward-file check looks at every file in `tests/`, not only `test.sh`.
+* Validation cache version 2 (re-validates once).
 * GitHub Actions bumped: checkout v7, setup-python v7, upload-artifact v7, download-artifact v8.
 * `agent.tools` defaults to the agent's own `default_tools`.
 * The `vllm` extra now installs `trl[vllm]`, which pins the vLLM versions TRL's GRPO trainer supports.

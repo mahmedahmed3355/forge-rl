@@ -113,6 +113,21 @@ Arguments are checked against the signature before anything runs; a wrong or mis
 returned to the model as an error message. The schema the model sees in evaluation is exactly the
 schema TRL builds for training (tested).
 
+### Task MCP servers
+
+Harbor tasks can ship an MCP server inside their environment (`[[environment.mcp_servers]]`). Give the agent
+the two built-in tools that reach it:
+
+```yaml
+agent:
+  tools: [run_command, read_file, write_file, mcp_list_tools, mcp_call_tool]
+```
+
+`mcp_list_tools()` shows every server's tools and argument schemas; `mcp_call_tool(server, tool, arguments)`
+calls one. Both run forge's small MCP client inside the task container (the servers listen there, usually
+with no network), over streamable HTTP or stdio; the image needs `python3`. `forge validate` warns when a
+task has MCP servers and the agent lacks these tools.
+
 ## 3. Reward shaping (optional)
 
 The verifier's reward stays the main signal. A shaping function adds a small delta:

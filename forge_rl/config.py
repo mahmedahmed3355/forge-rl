@@ -78,6 +78,12 @@ class SandboxConfig:
     # Disk quota per container (Docker --storage-opt). Only some storage drivers support it
     # (overlay2 on xfs with pquota, btrfs, zfs); leave 0 elsewhere.
     storage_mb: int = 0
+    # Keep the image's ENTRYPOINT (Harbor does: it may start the task's services or MCP server) and run the
+    # keep-alive as its command. "override" replaces it with a plain shell.
+    image_entrypoint: str = "keep"
+    # GPUs task containers may use (tasks with [environment].gpus get whole devices, one container per
+    # device). null: every GPU nvidia-smi sees on this machine; [] disables GPUs for tasks.
+    task_gpus: list[str] | None = None
 
 
 @dataclass
@@ -348,6 +354,8 @@ def _check(cfg: ForgeConfig) -> None:
         raise ConfigError("sandbox.security must be off, standard or strict")
     if cfg.agent.tools is not None and not cfg.agent.tools:
         raise ConfigError("agent.tools: give at least one tool, or leave it out to use the agent's defaults")
+    if cfg.sandbox.image_entrypoint not in ("keep", "override"):
+        raise ConfigError("sandbox.image_entrypoint must be keep or override")
     if cfg.sandbox.network not in ("task", "none"):
         raise ConfigError("sandbox.network must be 'task' or 'none'")
     if str(cfg.warmup.enabled).lower() not in ("auto", "true", "false"):

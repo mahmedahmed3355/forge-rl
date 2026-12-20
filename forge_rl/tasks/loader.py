@@ -130,8 +130,25 @@ def load_task(task_dir: str | Path, split: str) -> Task:
         unsupported.append("multi-step tasks are not supported yet")
     if str(env_tbl.get("os", "linux")).lower() != "linux":
         unsupported.append("only linux task environments are supported")
-    if env_tbl.get("mcp_servers"):
-        unsupported.append("task MCP servers are not supported yet")
+    mcp_servers: list[dict[str, Any]] = []
+    for server in env_tbl.get("mcp_servers") or []:
+        if not isinstance(server, dict) or not server.get("name"):
+            raise TaskFormatError("every [[environment.mcp_servers]] needs a name")
+        transport = str(server.get("transport", "sse")).lower()
+        transport = "streamable-http" if transport == "http" else transport
+        if transport == "sse":
+            unsupported.append(f"MCP server {server['name']!r}: the legacy 'sse' transport is not supported "
+                               "(use streamable-http or stdio)")
+        elif transport == "streamable-http" and not server.get("url"):
+            raise TaskFormatError(f"MCP server {server['name']!r} needs a url")
+        elif transport == "stdio" and not server.get("command"):
+            raise TaskFormatError(f"MCP server {server['name']!r} needs a command")
+        mcp_servers.append({"name": str(server["name"]), "transport": transport, "url": server.get("url"),
+                            "command": server.get("command"), "args": [str(a) for a in server.get("args") or []],
+                            "headers": dict(server.get("headers") or {})})
+    healthcheck = env_tbl.get("healthcheck")
+    if healthcheck is not None and (not isinstance(healthcheck, dict) or not healthcheck.get("command")):
+        raise TaskFormatError("[environment.healthcheck] needs a command")
 
     verifier_env_tbl = verifier_tbl.get("environment") or {}
     mode = verifier_tbl.get("environment_mode")
@@ -156,6 +173,21 @@ def load_task(task_dir: str | Path, split: str) -> Task:
     cpus = env_tbl.get("cpus")
     agent_timeout = agent_tbl.get("timeout_sec")
 
+    # Network policy per phase (Harbor): [environment] is the baseline, [agent] / [verifier] may override it;
+    # a separate verifier container starts from [verifier.environment] (default public) instead.
+    env_network, env_hosts = _network(env_tbl), list(env_tbl.get("allowed_hosts") or [])
+    agent_network, agent_hosts = env_network, env_hosts
+    if agent_tbl.get("network_mode"):
+        agent_network, agent_hosts = _network(agent_tbl), list(agent_tbl.get("allowed_hosts") or [])
+    verifier_network = _network(verifier_env_tbl) if mode == "separate" and verifier_env_tbl else env_network
+    if verifier_tbl.get("network_mode"):
+        verifier_network = _network(verifier_tbl)
+    verifier_cpus = verifier_env_tbl.get("cpus", cpus) if mode == "separate" else cpus
+    verifier_memory = (_size_to_mb(verifier_env_tbl.get("memory_mb", verifier_env_tbl.get("memory")))
+                       if mode == "separate" and verifier_env_tbl else memory_mb)
+    verifier_gpus = verifier_env_tbl.get("gpus", env_tbl.get("gpus")) if mode == "separate" and verifier_env_tbl \
+        else env_tbl.get("gpus")
+
     return Task(
         id=task_id,
         split=split,
@@ -167,7 +199,11 @@ def load_task(task_dir: str | Path, split: str) -> Task:
         cpus=float(cpus) if cpus is not None else None,
         memory_mb=memory_mb,
         gpus=int(env_tbl["gpus"]) if env_tbl.get("gpus") is not None else None,
-        network=_network(env_tbl),
+        gpu_types=tuple(str(g) for g in env_tbl.get("gpu_types") or ()),
+        network=agent_network,
+        allowed_hosts=tuple(str(h) for h in agent_hosts),
+        healthcheck=dict(healthcheck) if healthcheck else None,
+        mcp_servers=tuple(mcp_servers),
         env=resolve_env(env_tbl.get("env")),
         build_timeout_sec=float(env_tbl.get("build_timeout_sec", 600.0)),
         agent_timeout_sec=float(agent_timeout) if agent_timeout is not None else None,
@@ -180,6 +216,10 @@ def load_task(task_dir: str | Path, split: str) -> Task:
         verifier_image=str(verifier_image) if verifier_image else None,
         verifier_dockerfile_dir=verifier_dockerfile,
         verifier_hash=hash_tree(tests_dir) if verifier_dockerfile else "",
+        verifier_network=verifier_network,
+        verifier_cpus=float(verifier_cpus) if verifier_cpus is not None else None,
+        verifier_memory_mb=verifier_memory,
+        verifier_gpus=int(verifier_gpus) if verifier_gpus is not None else None,
         solution_env=resolve_env(solution_tbl.get("env")),
         name=name,
         category=category,

@@ -189,7 +189,8 @@ agent: {type: plugins:CoderAgent}
 reward: {shaping: [plugins:fewer_turns]}   # optional
 ```
 
-Tools run in the task container (`sandbox_tool`) or in the forge process (`host_tool`); reward shaping adds
+Built-in tools: `run_command`, `read_file`, `write_file`, and `mcp_list_tools` / `mcp_call_tool` for tasks that
+ship an MCP server. Tools run in the task container (`sandbox_tool`) or in the forge process (`host_tool`); reward shaping adds
 small, clamped deltas on top of the verifier; agents, tools and rewards can be shipped as pip packages
 with entry points. Before renting a GPU, `forge check-model <model>` checks that the model's chat template
 renders your tools and that TRL and forge-rl can parse its tool calls (Hermes, Qwen3-Coder XML, Mistral,

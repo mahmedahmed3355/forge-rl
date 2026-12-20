@@ -255,7 +255,8 @@ def test_tool_schemas_work_without_transformers(monkeypatch):
     monkeypatch.setitem(sys.modules, "transformers", None)       # simulate a base install
     monkeypatch.setitem(sys.modules, "transformers.utils", None)
     schemas = tool_schemas(list(TOOLS))
-    assert [s["function"]["name"] for s in schemas] == ["run_command", "read_file", "write_file"]
+    assert [s["function"]["name"] for s in schemas] == ["run_command", "read_file", "write_file", "mcp_list_tools",
+                                                         "mcp_call_tool"]
     assert schemas[2]["function"]["parameters"]["required"] == ["path", "content"]
 
 

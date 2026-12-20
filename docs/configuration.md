@@ -43,6 +43,8 @@ run that is already in progress.
 | `security` | `standard` | `standard`: drop the Linux capabilities an agent does not need (keeps CHOWN, DAC_OVERRIDE, FOWNER, FSETID, KILL, SETGID, SETUID, SETPCAP, NET_BIND_SERVICE) and set `no-new-privileges`. `strict`: also run the agent as uid 1000 when the task names no user, so it cannot modify system files or the tools the tests use. `off`: Docker defaults. |
 | `stop_agent_processes` | `true` | Before grading in the agent's container, kill every process the agent left running, so nothing it controls can rewrite files or the reward while the tests run. A task that needs a live service opts out with `forge_keep_processes = true` in `[metadata]`. |
 | `storage_mb` | `0` | Disk quota per container (`--storage-opt size=`); only works on storage drivers that support quotas (overlay2 on xfs with pquota, btrfs, zfs). |
+| `image_entrypoint` | `keep` | Keep the image's `ENTRYPOINT` (Harbor behaviour: it may start the task's services or MCP server) and pass the keep-alive as its command. `override` replaces it with a plain shell. |
+| `task_gpus` | `null` | GPU devices task containers may use (`["0", "1"]`); tasks with `[environment].gpus` get whole devices, one container per device. `null`: every GPU `nvidia-smi` shows on this machine (none when `docker_host` is set: then `--gpus N` is passed as is); `[]`: none. |
 | `docker_bin` | `docker` | Docker CLI to call (`podman` works for most tasks). |
 | `docker_host` | `null` | Run the containers on another machine, e.g. `ssh://forge-docker` (sets `DOCKER_HOST`). Used for Kaggle / Colab, see [kaggle.md](kaggle.md). |
 

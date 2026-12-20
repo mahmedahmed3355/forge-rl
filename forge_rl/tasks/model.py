@@ -40,7 +40,11 @@ class Task:
     cpus: float | None = None
     memory_mb: int | None = None
     gpus: int | None = None
-    network: str = "public"            # no-network | public | allowlist
+    gpu_types: tuple[str, ...] = ()
+    network: str = "public"            # agent phase: no-network | public | allowlist
+    allowed_hosts: tuple[str, ...] = ()
+    healthcheck: dict[str, Any] | None = None   # [environment.healthcheck]: readiness before the agent starts
+    mcp_servers: tuple[dict[str, Any], ...] = ()  # [[environment.mcp_servers]] running inside the task container
     env: dict[str, str] = field(default_factory=dict)
     build_timeout_sec: float = 600.0
     # phases
@@ -56,6 +60,10 @@ class Task:
     verifier_image: str | None = None         # [verifier.environment].docker_image (tests bundled in it)
     verifier_dockerfile_dir: Path | None = None  # tests/Dockerfile (tests bundled in the image)
     verifier_hash: str = ""
+    verifier_network: str = "public"           # network while the tests run
+    verifier_cpus: float | None = None         # separate verifier container resources
+    verifier_memory_mb: int | None = None
+    verifier_gpus: int | None = None
     solution_env: dict[str, str] = field(default_factory=dict)
     # description
     name: str = ""

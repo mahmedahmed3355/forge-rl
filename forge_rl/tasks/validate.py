@@ -31,7 +31,7 @@ from .model import Task
 
 PASS, FAIL, WARN, SKIP = "pass", "fail", "warn", "skip"
 VALID, INVALID, UNVERIFIED = "valid", "invalid", "unverified"
-CHECK_VERSION = 1
+CHECK_VERSION = 2          # 2: image entrypoints kept, healthchecks, per-phase network
 
 
 @dataclass
@@ -126,9 +126,13 @@ def static_checks(task: Task) -> list[Check]:
     if not task.test_script.is_file():
         checks.append(Check("structure", FAIL, "tests/test.sh is missing"))
     else:
-        text = task.test_script.read_text(encoding="utf-8", errors="replace")
-        if "reward" not in text and "/logs/verifier" not in text:
-            checks.append(Check("structure", WARN, "tests/test.sh never mentions /logs/verifier/reward.*"))
+        # test.sh often hands over to a helper (run_tests.py, a Makefile...): look at every test file.
+        texts = []
+        for path in sorted(task.tests_dir.rglob("*")):
+            if path.is_file() and path.stat().st_size < 2_000_000:
+                texts.append(path.read_text(encoding="utf-8", errors="replace"))
+        if not any("reward" in text or "/logs/verifier" in text for text in texts):
+            checks.append(Check("structure", WARN, "no file in tests/ mentions /logs/verifier/reward.*"))
     if not task.has_solution:
         checks.append(Check("oracle", WARN, "solution/solve.sh is missing: the grader cannot be verified"))
     if task.dockerfile_dir is not None:
@@ -138,8 +142,36 @@ def static_checks(task: Task) -> list[Check]:
         for leaked in ("test.sh", "solve.sh"):
             if any(task.dockerfile_dir.rglob(leaked)):
                 checks.append(Check("leakage", FAIL, f"environment/ contains {leaked}; the agent could read it"))
+    if task.network == "allowlist":
+        hosts = ", ".join(task.allowed_hosts) or "none"
+        checks.append(Check("network", WARN if task.allowed_hosts else PASS,
+                            f"allowlist (hosts: {hosts}) runs with no network in forge's Docker sandbox"
+                            + ("; tasks that need those hosts will fail" if task.allowed_hosts else "")))
+    if task.verifier_mode == "shared" and task.verifier_network == "public" and task.network != "public":
+        checks.append(Check("network", WARN, "the verifier asks for network but shares the agent's offline "
+                                             "container; it runs without network"))
     if not checks or all(c.status != FAIL for c in checks):
         checks.insert(0, Check("structure", PASS, "Harbor task layout"))
+    return checks
+
+
+def environment_checks(task: Task, cfg: ForgeConfig, gpus_available: int | None) -> list[Check]:
+    """Checks that depend on this machine and this agent, not only on the task folder."""
+    checks: list[Check] = []
+    if task.mcp_servers:
+        from ..agent.tools import MCP_TOOLS
+        try:
+            from ..agents import load_agent
+            names = set(load_agent(cfg).tool_names)
+        except Exception:
+            names = set()
+        if not names & set(MCP_TOOLS):
+            servers = ", ".join(s["name"] for s in task.mcp_servers)
+            checks.append(Check("mcp", WARN, f"the task offers MCP server(s) {servers}, but the agent has no MCP "
+                                             f"tools: add {' and '.join(MCP_TOOLS)} to agent.tools"))
+    if task.gpus and gpus_available is not None and gpus_available < task.gpus:
+        checks.append(Check("gpu", SKIP, f"needs {task.gpus} GPU(s); {gpus_available} available for task "
+                                         "containers (sandbox.task_gpus)"))
     return checks
 
 
@@ -269,6 +301,8 @@ def dynamic_checks(task: Task, cfg: ForgeConfig, images: ImageCache,
 def _status(checks: list[Check], has_solution: bool) -> str:
     if any(c.status == FAIL for c in checks):
         return INVALID
+    if any(c.status == SKIP for c in checks):
+        return UNVERIFIED                 # e.g. needs GPUs this machine does not have
     return VALID if has_solution else UNVERIFIED
 
 
@@ -303,14 +337,20 @@ def validate_tasks(cfg: ForgeConfig, splits: tuple[str, ...] = ("train", "test")
     cache_path = cfg.cache_dir / "validation_cache.json"
     cache = _load_cache(cache_path) if cfg.validation.use_cache else {}
     cache_lock = threading.Lock()
+    gpus_available: int | None = None
+    if any(t.gpus for split in splits for t in loaded[split]):
+        from ..env.runtime import task_gpu_pool
+        pool = task_gpu_pool(cfg)
+        gpus_available = len(pool.devices) if pool is not None else None
 
     def run(task: Task) -> TaskValidation:
         record = TaskValidation(task.id, task.split, str(task.path), task.category, task.difficulty,
                                 content_hash=task.content_hash)
-        checks = static_checks(task)
+        checks = static_checks(task) + environment_checks(task, cfg, gpus_available)
         static_failed = any(c.status == FAIL for c in checks)
+        no_gpus = any(c.name == "gpu" and c.status == SKIP for c in checks)
         key = _cache_key(task, cfg)
-        if docker and not static_failed:
+        if docker and not static_failed and not no_gpus:
             hit = cache.get(key)
             if hit:
                 checks += [Check(**c) for c in hit["checks"]]

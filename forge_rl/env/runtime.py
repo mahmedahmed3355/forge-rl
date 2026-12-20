@@ -5,12 +5,14 @@ every phase grades tasks exactly the same way (Harbor semantics).
 """
 from __future__ import annotations
 
+import dataclasses
 import json
 import math
 import shlex
 import shutil
 import stat
 import tempfile
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -84,15 +86,48 @@ def _sanitize(path: Path) -> None:
             item.chmod(mode & ~(stat.S_ISUID | stat.S_ISGID))
 
 
+_GPU_POOLS: dict[tuple[str, ...], Any] = {}
+_GPU_LOCK = threading.Lock()
+
+
+def task_gpu_pool(cfg: ForgeConfig) -> Any:
+    """One process-wide pool per device list, shared by every sandbox."""
+    from .docker import GpuPool
+    devices = cfg.sandbox.task_gpus
+    if devices is None and cfg.sandbox.docker_host:
+        return None                    # remote Docker host: its GPUs are not visible here; use --gpus N
+    if devices is None:
+        from ..config import detect_gpus
+        devices = [str(g.get("index", i)) for i, g in enumerate(detect_gpus())]
+    key = tuple(str(d) for d in devices)
+    with _GPU_LOCK:
+        if key not in _GPU_POOLS:
+            _GPU_POOLS[key] = GpuPool(list(key))
+        return _GPU_POOLS[key]
+
+
+def mcp_env(task: Task) -> dict[str, str]:
+    """The task's MCP servers, for the in-container MCP client of the mcp_* tools."""
+    return {"FORGE_MCP_SERVERS": json.dumps(list(task.mcp_servers))} if task.mcp_servers else {}
+
+
 def docker_factory(task: Task, image: str, cfg: ForgeConfig) -> DockerSandbox:
     sb = cfg.sandbox
     network = "no-network" if sb.network == "none" else task.network
     return DockerSandbox(
         image, docker_bin=sb.docker_bin, cpus=task.cpus or sb.default_cpus,
         memory_mb=task.memory_mb or sb.default_memory_mb, pids_limit=sb.pids_limit,
-        network=network, workdir=task.workdir, env=task.env, gpus=task.gpus,
+        network=network, workdir=task.workdir, env={**task.env, **mcp_env(task)}, gpus=task.gpus,
         user=task.agent_user or sb.default_user, name_hint=task.id, security=sb.security,
-        storage_mb=sb.storage_mb or None)
+        storage_mb=sb.storage_mb or None, keep_entrypoint=sb.image_entrypoint == "keep",
+        gpu_pool=task_gpu_pool(cfg) if task.gpus and cfg.sandbox.backend == "docker" else None)
+
+
+def verifier_task(task: Task) -> Task:
+    """The task as the separate verifier container sees it: its own network and resources, no services."""
+    return dataclasses.replace(task, network=task.verifier_network, allowed_hosts=(), cpus=task.verifier_cpus,
+                               memory_mb=task.verifier_memory_mb, gpus=task.verifier_gpus, healthcheck=None,
+                               mcp_servers=())
 
 
 class TaskRuntime:
@@ -143,10 +178,61 @@ class TaskRuntime:
                             output=result.output[-20000:], error=error if raw is None or result.timed_out else None,
                             duration_sec=time.monotonic() - started, stray_processes=strays)
 
+    def _healthcheck(self) -> tuple[str, float, float, float, float, int]:
+        hc = self.task.healthcheck or {}
+        return (str(hc["command"]), float(hc.get("interval_sec", 5.0)), float(hc.get("timeout_sec", 30.0)),
+                float(hc.get("start_period_sec", 0.0)), float(hc.get("start_interval_sec", 5.0)),
+                int(hc.get("retries", 3)))
+
+    def _healthcheck_failed(self, retries: int, result: ExecResult) -> SandboxError:
+        return SandboxError(f"healthcheck failed {retries} time(s) in a row: "
+                            f"{(result.output or f'exit {result.exit_code}').strip()[-500:]}")
+
+    def wait_healthy(self) -> None:
+        """Harbor [environment.healthcheck]: retry the command until it exits 0; `retries` consecutive
+        failures after the start period fail the environment."""
+        if not self.task.healthcheck:
+            return
+        command, interval, timeout, start_period, start_interval, retries = self._healthcheck()
+        began, failures = time.monotonic(), 0
+        while True:
+            result = self.sandbox.exec(command, timeout=timeout, user="root")
+            if result.exit_code == 0:
+                return
+            in_start = time.monotonic() - began < start_period
+            failures += 0 if in_start else 1
+            if failures >= retries:
+                raise self._healthcheck_failed(retries, result)
+            time.sleep(start_interval if in_start else interval)
+
+    async def await_healthy(self) -> None:
+        import asyncio
+        if not self.task.healthcheck:
+            return
+        command, interval, timeout, start_period, start_interval, retries = self._healthcheck()
+        began, failures = time.monotonic(), 0
+        while True:
+            result = await self.sandbox.aexec(command, timeout=timeout, user="root")
+            if result.exit_code == 0:
+                return
+            in_start = time.monotonic() - began < start_period
+            failures += 0 if in_start else 1
+            if failures >= retries:
+                raise self._healthcheck_failed(retries, result)
+            await asyncio.sleep(start_interval if in_start else interval)
+
+    def _isolate_for_verifier(self) -> bool:
+        """Shared mode: the verifier may run with less network than the agent had."""
+        return (self.task.verifier_network in ("no-network", "allowlist") and self.task.network == "public"
+                and self.cfg.sandbox.network != "none")
+
     # --------------------------------------------------------------- sync
     def start(self) -> None:
         self.sandbox = self.factory(self.task, self._image(), self.cfg)
         self.sandbox.start()
+        self.wait_healthy()
+        if hasattr(self.sandbox, "snapshot_processes"):
+            self.sandbox.snapshot_processes()
         self.started_at = time.monotonic()
 
     def run_command(self, command: str) -> ExecResult:
@@ -167,6 +253,8 @@ class TaskRuntime:
         try:
             if self._should_kill_strays() and hasattr(self.sandbox, "kill_strays"):
                 strays = self.sandbox.kill_strays()
+            if self._isolate_for_verifier() and hasattr(self.sandbox, "disconnect_network"):
+                self.sandbox.disconnect_network()
             self.sandbox.exec(self._VERIFY_PREP, timeout=60, user="root")
             self.sandbox.copy_in(self.task.tests_dir, TESTS_DIR)
             result = self.sandbox.exec(self._verify_command(), timeout=self.task.verifier_timeout_sec,
@@ -194,7 +282,7 @@ class TaskRuntime:
                     collected.append((local, source))
             self.close()
             image = self.images.ensure_verifier(self.task)
-            verifier_box = self.factory(self.task, image, self.cfg)
+            verifier_box = self.factory(verifier_task(self.task), image, self.cfg)
             verifier_box.start()
             for local, source in collected:
                 verifier_box.copy_path_in(local, source)
@@ -233,6 +321,9 @@ class TaskRuntime:
         image = await asyncio.to_thread(self._image)
         self.sandbox = self.factory(self.task, image, self.cfg)
         await self.sandbox.astart()
+        await self.await_healthy()
+        if hasattr(self.sandbox, "asnapshot_processes"):
+            await self.sandbox.asnapshot_processes()
         self.started_at = time.monotonic()
 
     async def arun_command(self, command: str) -> ExecResult:
@@ -247,6 +338,8 @@ class TaskRuntime:
         try:
             if self._should_kill_strays() and hasattr(self.sandbox, "akill_strays"):
                 strays = await self.sandbox.akill_strays()
+            if self._isolate_for_verifier() and hasattr(self.sandbox, "adisconnect_network"):
+                await self.sandbox.adisconnect_network()
             await self.sandbox.aexec(self._VERIFY_PREP, timeout=60, user="root")
             await asyncio.to_thread(self.sandbox.copy_in, self.task.tests_dir, TESTS_DIR)
             result = await self.sandbox.aexec(self._verify_command(), timeout=self.task.verifier_timeout_sec,

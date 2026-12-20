@@ -18,6 +18,7 @@ import json
 import shlex
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from ..env.docker import ExecResult
@@ -64,6 +65,22 @@ def write_file(path: str, content: str) -> str:
     Args:
         path: Absolute path, or a path relative to the task's working directory. Parent directories are created.
         content: The complete new content of the file.
+    """
+    raise NotImplementedError("schema-only function")
+
+
+def mcp_list_tools() -> str:
+    """List the tools offered by this task's MCP servers, with their arguments."""
+    raise NotImplementedError("schema-only function")
+
+
+def mcp_call_tool(server: str, tool: str, arguments: dict) -> str:
+    """Call a tool of one of this task's MCP servers and return its result.
+
+    Args:
+        server: The MCP server name, as shown by mcp_list_tools.
+        tool: The tool name.
+        arguments: The tool's arguments as a JSON object.
     """
     raise NotImplementedError("schema-only function")
 
@@ -128,6 +145,46 @@ def _build_write(args: dict[str, Any]) -> tuple[str, str]:
     return command, f"write_file {path}"
 
 
+MCP_TOOLS = ("mcp_list_tools", "mcp_call_tool")
+_MCP_CLIENT: str | None = None
+
+
+def _mcp_command(*args: str) -> str:
+    """Run forge's MCP client inside the container (task MCP servers are only reachable from there)."""
+    global _MCP_CLIENT
+    if _MCP_CLIENT is None:
+        source = (Path(__file__).parent / "mcp_client.py").read_bytes()
+        _MCP_CLIENT = base64.b64encode(source).decode()
+    quoted = " ".join(shlex.quote(a) for a in args)
+    return ("if ! command -v python3 >/dev/null 2>&1; then echo 'error: the MCP tools need python3 in the task "
+            f"image' >&2; exit 127; fi; printf '%s' {_MCP_CLIENT} | base64 -d | python3 - {quoted}")
+
+
+def _build_mcp_list(args: dict[str, Any]) -> tuple[str, str]:
+    return _mcp_command("list"), "mcp_list_tools"
+
+
+def _build_mcp_call(args: dict[str, Any]) -> tuple[str, str]:
+    server, tool = _require_str(args, "server"), _require_str(args, "tool")
+    arguments = args.get("arguments") or {}
+    if isinstance(arguments, str):
+        try:
+            arguments = json.loads(arguments)
+        except json.JSONDecodeError as exc:
+            raise ToolError(f"arguments must be a JSON object: {exc}") from exc
+    if not isinstance(arguments, dict):
+        raise ToolError("arguments must be a JSON object")
+    payload = json.dumps(arguments, ensure_ascii=False)
+    return _mcp_command("call", server, tool, payload), f"mcp_call_tool {server} {tool} {payload[:200]}"
+
+
+def _render_mcp(result: ExecResult, max_chars: int) -> str:
+    text = (result.stdout or result.stderr or "").strip() or f"(exit code {result.exit_code}, no output)"
+    if result.timed_out:
+        text = "error: the MCP call timed out. " + text
+    return truncate_middle(text, max_chars)
+
+
 def _render_command(result: ExecResult, max_chars: int) -> str:
     return format_observation(result, max_chars)
 
@@ -148,6 +205,8 @@ def register(tool: Tool) -> None:
 register(Tool("run_command", run_command, _build_run, _render_command))
 register(Tool("read_file", read_file, _build_read, _render_read))
 register(Tool("write_file", write_file, _build_write, _render_command))
+register(Tool("mcp_list_tools", mcp_list_tools, _build_mcp_list, _render_mcp))
+register(Tool("mcp_call_tool", mcp_call_tool, _build_mcp_call, _render_mcp))
 
 
 def sandbox_tool(fn: Callable[..., str] | None = None, *, name: str | None = None,
@@ -262,8 +321,10 @@ def build_schema(fn: Callable[..., Any]) -> dict[str, Any]:
         properties[name] = prop
         if param.default is inspect.Parameter.empty:
             required.append(name)
-    function: dict[str, Any] = {"name": fn.__name__, "description": description,
-                                "parameters": {"type": "object", "properties": properties, "required": required}}
+    parameters: dict[str, Any] = {"type": "object", "properties": properties}
+    if required:
+        parameters["required"] = required
+    function: dict[str, Any] = {"name": fn.__name__, "description": description, "parameters": parameters}
     returns = inspect.signature(fn).return_annotation
     if returns is not inspect.Signature.empty:
         function["return"] = _json_type(returns)

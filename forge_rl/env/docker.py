@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import atexit
+import json
 import os
 import shlex
 import subprocess
@@ -17,6 +18,7 @@ import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 LABEL = "forge-rl"
 SESSION_LABEL = "forge-rl.session"
@@ -88,12 +90,15 @@ def _wrap_timeout(command: str, timeout: float) -> list[str]:
     return ["bash", "-c", script]
 
 
+_ENTRYPOINTS: dict[tuple[str, str, str], bool] = {}   # image -> has an ENTRYPOINT (tags are content hashes)
+
+
 class DockerSandbox:
     def __init__(self, image: str, *, docker_bin: str = "docker", cpus: float | None = None,
                  memory_mb: int | None = None, pids_limit: int | None = 1024, network: str = "public",
                  workdir: str | None = None, env: dict[str, str] | None = None, gpus: int | None = None,
                  user: str | None = None, name_hint: str = "task", security: str = "standard",
-                 storage_mb: int | None = None):
+                 storage_mb: int | None = None, keep_entrypoint: bool = True, gpu_pool: Any = None):
         self.image = image
         self.docker = docker_bin
         self.cpus = cpus
@@ -108,17 +113,43 @@ class DockerSandbox:
         # strict: the agent never runs as root unless the task itself names a user.
         self.user = user or (AGENT_UID if security == "strict" else None)
         self.keep_pids: list[str] = []
+        # Harbor keeps the image's ENTRYPOINT (it may start services, e.g. a task MCP server) and only
+        # replaces the command with a keep-alive. Images without an ENTRYPOINT get a plain shell.
+        self.keep_entrypoint = keep_entrypoint
+        self.gpu_pool = gpu_pool
+        self.gpu_devices: list[str] = []
         safe = "".join(c if c.isalnum() or c in "-_." else "-" for c in name_hint.lower())[:40]
         self.name = f"forge-{safe}-{uuid.uuid4().hex[:10]}"
         self.started = False
         _registry.add(self.name)
 
     # ------------------------------------------------------------ commands
-    def _run_argv(self) -> list[str]:
+    def _image_entrypoint(self) -> bool:
+        if not self.keep_entrypoint:
+            return False
+        key = (self.docker, os.environ.get("DOCKER_HOST", ""), self.image)
+        if key in _ENTRYPOINTS:
+            return _ENTRYPOINTS[key]
+        _ENTRYPOINTS[key] = found = self._inspect_entrypoint()
+        return found
+
+    def _inspect_entrypoint(self) -> bool:
+        proc = subprocess.run([self.docker, "image", "inspect", "--format", "{{json .Config.Entrypoint}}", self.image],
+                              capture_output=True, text=True, timeout=60)
+        if proc.returncode != 0:
+            return False
+        try:
+            return bool(json.loads(proc.stdout.strip() or "null"))
+        except ValueError:
+            return False
+
+    def _run_argv(self, has_entrypoint: bool = False) -> list[str]:
         argv = [self.docker, "run", "-d", "--name", self.name,
-                "--label", LABEL, "--label", f"{SESSION_LABEL}={SESSION_ID}",
-                "--entrypoint", "/bin/sh", "--init"]
-        if self.network == "no-network":
+                "--label", LABEL, "--label", f"{SESSION_LABEL}={SESSION_ID}", "--init"]
+        if not has_entrypoint:
+            argv += ["--entrypoint", "/bin/sh"]
+        # "allowlist" without an egress proxy cannot be enforced host by host: fail closed (no network).
+        if self.network in ("no-network", "allowlist"):
             argv += ["--network", "none"]
         if self.cpus:
             argv += ["--cpus", str(self.cpus)]
@@ -126,7 +157,9 @@ class DockerSandbox:
             argv += ["--memory", f"{int(self.memory_mb)}m"]
         if self.pids_limit:
             argv += ["--pids-limit", str(self.pids_limit)]
-        if self.gpus:
+        if self.gpu_devices:
+            argv += ["--gpus", f'"device={",".join(self.gpu_devices)}"']
+        elif self.gpus:
             argv += ["--gpus", str(self.gpus)]
         if self.security in ("standard", "strict"):
             argv += ["--cap-drop", "ALL", "--security-opt", "no-new-privileges"]
@@ -138,7 +171,8 @@ class DockerSandbox:
             argv += ["-w", self.workdir]
         for key, value in self.env.items():
             argv += ["-e", f"{key}={value}"]
-        argv += [self.image, "-c", "trap 'exit 0' TERM INT; while :; do sleep 3600 & wait $!; done"]
+        keepalive = "trap 'exit 0' TERM INT; while :; do sleep 3600 & wait $!; done"
+        argv += [self.image, *(["/bin/sh"] if has_entrypoint else []), "-c", keepalive]
         return argv
 
     def _exec_argv(self, command: str, timeout: float, user: str | None, env: dict[str, str] | None,
@@ -163,20 +197,61 @@ class DockerSandbox:
         if self.security == "strict" and self.user and self.user not in ("root", "0"):
             owner = shlex.quote(self.user)
             steps.append(f"mkdir -p {AGENT_HOME} && chown {owner} {AGENT_HOME} && chown -R {owner} \"$(pwd)\"")
-        return " && ".join(steps) + " && { cat /proc/1/task/1/children 2>/dev/null || true; }"
+        return " && ".join(steps) + " && " + self._LIST_PIDS
+
+    # Every process alive before the agent starts belongs to the environment (keep-alive, services the
+    # entrypoint or healthcheck started): those survive the stray-process sweep before grading.
+    _LIST_PIDS = "{ for d in /proc/[0-9]*; do echo \"${d#/proc/}\"; done; }"
 
     def _after_setup(self, result: ExecResult) -> None:
         if result.exit_code != 0:
             raise SandboxError(f"container setup failed: {result.output[-2000:]}")
         self.keep_pids = [p for p in result.stdout.split() if p.isdigit()]
 
+    def snapshot_processes(self) -> None:
+        """Call once the environment is ready (after the healthcheck), before the agent acts."""
+        self._after_setup(self.exec(self._LIST_PIDS, timeout=60, user="root"))
+
+    async def asnapshot_processes(self) -> None:
+        self._after_setup(await self.aexec(self._LIST_PIDS, timeout=60, user="root"))
+
+    def _disconnect_argvs(self) -> list[list[str]]:
+        proc = subprocess.run([self.docker, "inspect", "--format", "{{json .NetworkSettings.Networks}}", self.name],
+                              capture_output=True, text=True, timeout=60)
+        try:
+            networks = list((json.loads(proc.stdout.strip() or "{}") or {}).keys())
+        except ValueError:
+            networks = []
+        return [[self.docker, "network", "disconnect", "-f", net, self.name] for net in networks if net != "none"]
+
+    def disconnect_network(self) -> None:
+        """Take the container offline (a verifier that must run without network after a networked agent)."""
+        for argv in self._disconnect_argvs():
+            proc = subprocess.run(argv, capture_output=True, text=True, timeout=60)
+            if proc.returncode != 0:
+                raise SandboxError(f"cannot disconnect the network: {proc.stderr.strip()[-500:]}")
+
+    async def adisconnect_network(self) -> None:
+        await asyncio.to_thread(self.disconnect_network)
+
+    def _acquire_gpus(self) -> None:
+        if self.gpu_pool is not None and self.gpus and not self.gpu_devices:
+            self.gpu_devices = self.gpu_pool.acquire(int(self.gpus))
+
+    def _release_gpus(self) -> None:
+        if self.gpu_pool is not None and self.gpu_devices:
+            self.gpu_pool.release(self.gpu_devices)
+            self.gpu_devices = []
+
     def _kill_strays_command(self) -> str:
         return _KILL_STRAYS.replace("__KEEP__", " ".join(self.keep_pids))
 
     # ---------------------------------------------------------------- sync
     def start(self, timeout: float = 120) -> None:
-        proc = subprocess.run(self._run_argv(), capture_output=True, text=True, timeout=timeout)
+        self._acquire_gpus()
+        proc = subprocess.run(self._run_argv(self._image_entrypoint()), capture_output=True, text=True, timeout=timeout)
         if proc.returncode != 0:
+            self._release_gpus()
             raise SandboxError(f"docker run failed: {proc.stderr.strip()[-2000:]}")
         self.started = True
         self._after_setup(self.exec(self._setup_command(), timeout=300, user="root"))
@@ -243,6 +318,7 @@ class DockerSandbox:
 
     def stop(self) -> None:
         subprocess.run([self.docker, "rm", "-f", "-v", self.name], capture_output=True, timeout=120)
+        self._release_gpus()
         self.started = False
         _registry.discard(self.name)
 
@@ -252,6 +328,7 @@ class DockerSandbox:
                              stderr=subprocess.DEVNULL, start_new_session=True)
         except OSError:
             pass
+        self._release_gpus()                # the container is being removed: its devices are free
         self.started = False
         _registry.discard(self.name)
 
@@ -269,8 +346,11 @@ class DockerSandbox:
         return proc.returncode or 0, _clip(out), _clip(err), False
 
     async def astart(self, timeout: float = 120) -> None:
-        code, _, err, _ = await self._arun(self._run_argv(), timeout)
+        await asyncio.to_thread(self._acquire_gpus)
+        has_entrypoint = await asyncio.to_thread(self._image_entrypoint)
+        code, _, err, _ = await self._arun(self._run_argv(has_entrypoint), timeout)
         if code != 0:
+            self._release_gpus()
             raise SandboxError(f"docker run failed: {err.strip()[-2000:]}")
         self.started = True
         self._after_setup(await self.aexec(self._setup_command(), timeout=300, user="root"))
@@ -291,8 +371,35 @@ class DockerSandbox:
 
     async def astop(self) -> None:
         await self._arun([self.docker, "rm", "-f", "-v", self.name], 120)
+        self._release_gpus()
         self.started = False
         _registry.discard(self.name)
+
+
+class GpuPool:
+    """Hands out whole GPUs to task containers, one container per device at a time (benchmarks that time
+    kernels need a GPU to themselves). Blocks until enough devices are free."""
+
+    def __init__(self, devices: list[str]):
+        self.devices = list(devices)
+        self.free = list(devices)
+        self.cond = threading.Condition()
+
+    def acquire(self, count: int, timeout: float | None = None) -> list[str]:
+        if count > len(self.devices):
+            raise SandboxError(f"the task needs {count} GPU(s); only {len(self.devices)} are available for tasks "
+                               f"({', '.join(self.devices) or 'none'})")
+        with self.cond:
+            if not self.cond.wait_for(lambda: len(self.free) >= count, timeout=timeout):
+                raise SandboxError(f"timed out waiting for {count} free GPU(s)")
+            taken, self.free = self.free[:count], self.free[count:]
+            return taken
+
+    def release(self, devices: list[str]) -> None:
+        with self.cond:
+            self.free.extend(d for d in devices if d not in self.free)
+            self.free.sort(key=lambda d: self.devices.index(d) if d in self.devices else 0)
+            self.cond.notify_all()
 
 
 # ------------------------------------------------------------------ images
