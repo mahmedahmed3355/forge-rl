@@ -143,6 +143,10 @@ def train_grpo(cfg: ForgeConfig, tasks: list[Task], model_path: str, output_dir:
         images.ensure(task)
     from ..agents import load_agent
     agent = load_agent(cfg)                 # the same agent (prompt, tools, turns) evaluation uses
+    if cfg.agent.context.compaction != "none":
+        log("[forge] note: agent.context.compaction applies to evaluation and collected data, not to GRPO "
+            "rollouts (TRL keeps the whole conversation); use agent.context.output_budget_chars to keep GRPO "
+            "episodes inside max_completion_length")
     curriculum = None
     if cfg.train.curriculum == "learnability":
         from .curriculum import Curriculum

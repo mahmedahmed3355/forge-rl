@@ -64,6 +64,16 @@ class Agent:
     def max_turns(self) -> int:
         return int(self.cfg.agent.max_turns)
 
+    def compact(self, messages: list[dict[str, Any]], prompt_length: int) -> int:
+        """Shrink the conversation when it nears the context window (forge's own loop only; see
+        forge_rl/agent/context.py). Edit `messages` in place, return how many messages changed. The default
+        follows agent.context.compaction; override it for your own strategy, e.g. a summary."""
+        ctx = self.cfg.agent.context
+        if ctx.compaction == "elide":
+            from .agent.context import elide_history
+            return elide_history(messages, prompt_length, ctx.keep_recent_turns)
+        return 0
+
     # --------------------------------------------------------------- tools
     @property
     def tools(self) -> list[Tool]:

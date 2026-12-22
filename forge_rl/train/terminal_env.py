@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from ..agent import tools as agent_tools
+from ..agent.context import ObservationBudget
 from ..agent.hacking import scan_commands
 from ..config import ForgeConfig
 from ..env.docker import ImageCache, SandboxError
@@ -95,6 +96,7 @@ def make_terminal_env(tasks: dict[str, Task], cfg: ForgeConfig, *, images: Image
             self._task = tasks[task_id]
             self._runtime = TaskRuntime(self._task, cfg, images, sandbox_factory)
             self._commands = []
+            self._budget = ObservationBudget(cfg.agent)     # same observation shaping as evaluation
             self._start_error = None
             self._lock = None
             self._started_at = time.monotonic()
@@ -122,10 +124,10 @@ def make_terminal_env(tasks: dict[str, Task], cfg: ForgeConfig, *, images: Image
             if tool.host_fn is not None:            # runs here, never in the task container
                 began = time.monotonic()
                 text, logged = await asyncio.to_thread(agent_tools.host_call, tool, args, self._task,
-                                                       cfg.agent.max_output_chars)
+                                                       self._budget.render_limit)
                 self._commands.append(logged)
                 self._timing["tools_sec"] += time.monotonic() - began
-                return text
+                return self._budget.shape(text)
             try:
                 assert tool.build is not None
                 command, logged = tool.build(agent_tools.bind_arguments(tool, args))
@@ -144,7 +146,7 @@ def make_terminal_env(tasks: dict[str, Task], cfg: ForgeConfig, *, images: Image
                 return f"error: sandbox failure: {exc}"
             finally:
                 self._timing["tools_sec"] += time.monotonic() - began
-            return tool.show(result, cfg.agent.max_output_chars)
+            return self._budget.shape(tool.show(result, self._budget.render_limit))
 
         async def get_reward(self) -> float:
             task, runtime = self._task, self._runtime

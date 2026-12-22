@@ -421,6 +421,108 @@ def cleanup(project: str = ProjectOpt):
 
 
 # -------------------------------------------------------------- trajectories
+@app.command()
+def audit(project: str = ProjectOpt, overrides: Optional[list[str]] = SetOpt,
+          split: Optional[str] = typer.Option(None, help="train or test (default both)."),
+          task: Optional[list[str]] = typer.Option(None, "--task", "-t", help="Only these tasks."),
+          probe: Optional[list[str]] = typer.Option(None, "--probe", help="Only these probes (repeatable)."),
+          as_json: bool = typer.Option(False, "--json")):
+    """Try to pass each task's tests WITHOUT solving it (empty outputs, junk, wiped workdir, fake reward...).
+    A task whose tests a non-solution passes will teach the model that shortcut: fix it before training."""
+    from .env.docker import docker_available
+    from .tasks.audit import PROBES, audit_tasks, save_audit
+    from .tasks.loader import load_split
+    cfg = _cfg(project, overrides)
+    probes = tuple(probe) if probe else PROBES
+    unknown = [p for p in probes if p not in PROBES]
+    if unknown:
+        _fail(f"unknown probe(s) {', '.join(unknown)}; available: {', '.join(PROBES)}")
+    ok, why = docker_available(cfg.sandbox.docker_bin)
+    if not ok:
+        _fail(f"forge audit needs Docker: {why}")
+    tasks = []
+    for split_name, directory in (("train", cfg.train_dir), ("test", cfg.test_dir)):
+        if split and split != split_name:
+            continue
+        loaded, _ = load_split(directory, split_name)
+        tasks += [t for t in loaded if not task or t.id in task]
+    if not tasks:
+        _fail("no tasks to audit")
+    with console.status(f"auditing {len(tasks)} task(s) with {len(probes)} probe(s) each ...") as status:
+        done = 0
+
+        def progress(_item: Any) -> None:
+            nonlocal done
+            done += 1
+            status.update(f"auditing ... {done}/{len(tasks)}")
+
+        results = audit_tasks(tasks, cfg, probes=probes, progress=progress)
+    out = cfg.cache_dir / "audit.json"
+    save_audit(results, out)
+    if as_json:
+        console.print_json(out.read_text(encoding="utf-8"))
+        return
+    table = Table(header_style="bold")
+    for column in ("split", "task", "verdict", *probes, "notes"):
+        table.add_column(column, overflow="fold")
+    colors = {"robust": "green", "partial": "yellow", "weak": "red", "error": "red"}
+    for item in sorted(results, key=lambda r: (["weak", "error", "partial", "robust"].index(r.verdict), r.task_id)):
+        by_probe = {p.probe: p for p in item.probes}
+        cells = []
+        for name in probes:
+            result = by_probe.get(name)
+            if result is None or result.reward is None:
+                cells.append("-")
+            else:
+                color = "red" if result.reward >= cfg.audit.weak_threshold else (
+                    "yellow" if result.reward > cfg.audit.partial_threshold else "green")
+                cells.append(f"[{color}]{result.reward:.2f}[/]")
+        notes = item.error or "; ".join(f"{p.probe}: {p.detail}" for p in item.probes if p.detail)
+        table.add_row(item.split, item.task_id, f"[{colors[item.verdict]}]{item.verdict}[/]", *cells, notes[:300])
+    console.print(table)
+    counts = {v: sum(1 for r in results if r.verdict == v) for v in ("robust", "partial", "weak", "error")}
+    console.print(" ".join(f"{k}: {v}" for k, v in counts.items()) + f"   full report: {out}")
+    if counts["weak"]:
+        console.print("[red]weak tasks reward a non-solution: strengthen their tests (check the content, not "
+                      "only that files exist) or keep them out of training[/]")
+
+
+@app.command()
+def failures(run: Optional[str] = typer.Argument(None, help="Run name (default: latest)."), project: str = ProjectOpt,
+             label: str = typer.Option("final", help="baseline, final, warmup or step-N."),
+             file: Optional[str] = typer.Option(None, "--file", help="A *.trajectories.jsonl file instead of a run."),
+             task: Optional[str] = typer.Option(None, "--task", "-t", help="Only this task.")):
+    """Why did the attempts fail? Rule-based categories (looping, out of turns, tool errors, near miss...)."""
+    from .agent.loop import read_jsonl
+    from .eval.failures import ADVICE, classify, failure_summary
+    if file:
+        path = Path(file)
+    else:
+        from .pipeline import Run, StageError
+        try:
+            the_run = Run.open(project, run)
+        except StageError as exc:
+            _fail(str(exc))
+        path = the_run.dir / "eval" / f"{label}.trajectories.jsonl"
+    trajectories = [t for t in read_jsonl(path) if not task or t.task_id == task]
+    if not trajectories:
+        _fail(f"no trajectories in {path}")
+    summary = failure_summary(trajectories)
+    console.print(f"{summary['failed']} of {summary['attempts']} attempts failed ({path.name})")
+    table = Table(header_style="bold")
+    for column in ("reason", "attempts", "what it points at", "example"):
+        table.add_column(column, overflow="fold")
+    for kind, count in summary["categories"].items():
+        example = summary["examples"].get(kind) or {}
+        last = " | ".join(str(c)[:60] for c in example.get("last_commands") or [])
+        table.add_row(kind.replace("_", " "), str(count), ADVICE[kind],
+                      f"{example.get('task_id')} #{example.get('attempt')}: {last}" if example else "")
+    console.print(table)
+    if task:
+        for t in trajectories:
+            console.print(f"  attempt {t.attempt}: {classify(t)} (reward {t.reward:g}, {t.turns} calls, {t.termination})")
+
+
 # ------------------------------------------------------ learn from the store
 @app.command()
 def collect(project: str = ProjectOpt, overrides: Optional[list[str]] = SetOpt,

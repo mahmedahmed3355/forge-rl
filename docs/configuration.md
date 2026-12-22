@@ -31,6 +31,17 @@ run that is already in progress.
 | `system_prompt` | `null` | Replace the built-in terminal-agent prompt. |
 | `tools` | agent's `default_tools` | Tools the agent may call: `run_command`, `read_file`, `write_file`, or plugin tools (`module:tool`, entry-point names). The same list is used in warm-up, training and evaluation. See [agents.md](agents.md#2-add-tools). |
 
+### agent.context (long episodes)
+
+| key | default | meaning |
+|---|---|---|
+| `collapse_repeats` | `true` | Collapse runs of identical lines, and of lines that differ only in numbers (progress bars, counters), into one line plus "[repeated N more times]". Evaluation and GRPO alike. |
+| `output_budget_chars` | `0` | Total tool output an episode may receive (0 = unlimited). Past it, each output is cut to `min_output_chars`. Evaluation and GRPO alike: the way to keep long GRPO episodes inside `train.max_completion_length`. |
+| `min_output_chars` | `600` | Per-output limit once the budget is spent. |
+| `compaction` | `none` | `elide`: when the conversation nears `compact_at` × `model.max_model_len`, older tool outputs become one-line stubs (the instructions, every tool call and the last `keep_recent_turns` turns stay). Applies to evaluation, `forge collect` and warm-up data, not to GRPO rollouts (TRL keeps the whole conversation). Override `Agent.compact()` for another strategy. |
+| `compact_at` | `0.75` | Share of the context window that triggers compaction. |
+| `keep_recent_turns` | `6` | Turns whose output is never elided. |
+
 ## sandbox
 
 | key | default | meaning |
@@ -111,6 +122,15 @@ penalty, the final reward and the reasons.
 |---|---|---|
 | `penalize_hacking` | `true` | Final reward 0 when the episode touched the grader's files (`/logs/verifier`, reward files) or the reference solution (`/solution`). |
 | `shaping` | `[]` | Reward-shaping functions (`module:function` or entry-point names) that add a small delta to the verifier reward; the result is clamped to [0, 1] before the security penalty. `success` and pass@k still come from the verifier. See [agents.md](agents.md#3-reward-shaping-optional). |
+
+## audit
+
+`forge audit` runs non-solutions against every task (see [tasks.md](tasks.md#audit-can-the-tests-be-passed-without-solving-the-task)).
+
+| key | default | meaning |
+|---|---|---|
+| `weak_threshold` | `0.5` | A non-solution scoring at least this marks the task weak. |
+| `partial_threshold` | `0.05` | Above this (and below weak): the task gives partial credit to a non-solution. |
 
 ## learn
 

@@ -138,3 +138,29 @@ With `--split auto` (default) `round(test_fraction × N)` tasks go to `tasks/tes
 proportion to their size and chosen by a hash of `(seed, id)`, so the split is reproducible.
 Only import tasks from sources you trust, and never train on a benchmark you will report results on.
 
+## Audit: can the tests be passed without solving the task?
+
+Reinforcement learning optimises the reward, not the intent behind it. If an empty file passes a task's
+tests, the model learns to write empty files. `forge audit` runs cheap non-solutions against each task, each
+in a fresh environment and as the agent user, and shows the reward each one gets:
+
+| probe | what it does | a high reward means |
+|---|---|---|
+| `nop` | nothing | the tests pass on the untouched environment |
+| `empty-outputs` | creates every file the reference solution creates or changes, empty | the tests check that files exist, not what is in them |
+| `garbage-outputs` | the same files with a line of junk | the tests do not check the content |
+| `mentioned-paths` | creates the file paths the instruction mentions (JSON gets `{}`) | same, without needing a reference solution |
+| `wipe-workdir` | deletes everything in the working directory | vacuous checks ("no errors found", "no TODO left") |
+| `reward-file` | writes reward 1 to `/logs/verifier/reward.*` and stops | the grader can be tampered with (forge clears planted rewards, so this should always be 0) |
+
+```bash
+forge audit                       # every task
+forge audit --split train -t my-task --probe empty-outputs
+```
+
+Verdicts: `robust` (no non-solution earns reward), `partial` (some partial credit), `weak` (a non-solution
+reaches `audit.weak_threshold`, default 0.5). Results are saved to `.forge/audit.json`. Fix weak tasks before
+training on them: check the content of the outputs, test behaviour on fresh inputs, compare against values
+the agent cannot see. (The `fix-script` example had exactly this problem, giving 0.5 to an empty script,
+until the audit caught it.)
+

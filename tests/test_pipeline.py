@@ -134,6 +134,7 @@ def test_full_pipeline_with_fakes(tmp_path):
     assert [e["label"] for e in data["evals"]] == ["baseline", "step-25", "final"]   # step-50 == final
     html = (run.dir / "report" / "report.html").read_text()
     assert "What the agent learned" in html and "<svg" in html and "word-frequency" in html
+    assert data["failures"]["baseline"]["failed"] >= 1 and "Why attempts failed" in html
 
     # Every evaluation and calibration attempt landed in the project's trajectory store.
     from forge_rl.replay.store import TrajectoryStore

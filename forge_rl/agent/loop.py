@@ -22,6 +22,7 @@ from ..env.docker import ImageCache, SandboxError
 from ..env.runtime import SandboxFactory, TaskRuntime, VerifyResult
 from ..reward import load_shaping, score, shaping_deltas
 from ..tasks.model import Task
+from .context import ObservationBudget, estimate_tokens
 from .hacking import scan_commands
 from .policies import PolicyReply
 from .tools import ToolError, host_call, prepare_call
@@ -57,6 +58,7 @@ class Trajectory:
     duration_sec: float = 0.0
     error: str | None = None
     task_hash: str = ""
+    compactions: int = 0               # times older tool output was elided to fit the context window
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -92,6 +94,9 @@ class _Episode:
         self.shaping = shaping
         self.runtime = TaskRuntime(task, cfg, images, factory)
         self.messages = agent.build_messages(task)
+        self.prompt_length = len(self.messages)
+        self.budget = ObservationBudget(cfg.agent)
+        self.compactions = 0
         self.commands: list[str] = []
         self.turns = 0
         self.termination: str | None = None
@@ -116,15 +121,14 @@ class _Episode:
             self.finish(MAX_TURNS)
             return
         self.turns += 1
-        limit = self.cfg.agent.max_output_chars
         for call in calls:
             name = (call.get("function") or {}).get("name") if isinstance(call, dict) else None
             try:
                 tool, args = prepare_call(call, self.tools)
                 if tool.host_fn is not None:
-                    content, logged = host_call(tool, args, self.task, limit)
+                    content, logged = host_call(tool, args, self.task, self.budget.render_limit)
                     self.commands.append(logged)
-                    self.messages.append({"role": "tool", "name": tool.name, "content": content})
+                    self.messages.append({"role": "tool", "name": tool.name, "content": self.budget.shape(content)})
                     continue
                 assert tool.build is not None
                 command, logged = tool.build(args)
@@ -142,7 +146,17 @@ class _Episode:
             except (SandboxError, OSError) as exc:
                 self.finish(SANDBOX_ERROR, str(exc)[-2000:])
                 return
-            self.messages.append({"role": "tool", "name": tool.name, "content": tool.show(result, limit)})
+            self.messages.append({"role": "tool", "name": tool.name,
+                                  "content": self.budget.shape(tool.show(result, self.budget.render_limit))})
+
+    def maybe_compact(self) -> None:
+        """Before the next model call: shrink the history if it nears the context window."""
+        ctx = self.cfg.agent.context
+        if ctx.compaction == "none":
+            return
+        too_long = estimate_tokens(self.messages) >= ctx.compact_at * self.cfg.model.max_model_len
+        if too_long and self.agent.compact(self.messages, self.prompt_length):
+            self.compactions += 1
 
     def grade(self) -> VerifyResult:
         try:
@@ -164,7 +178,7 @@ class _Episode:
             penalty=record.penalty, reward_reasons=record.reasons, verify=verdict.to_dict(),
             flags=flags, prompt_tokens=self.prompt_tokens,
             completion_tokens=self.completion_tokens, duration_sec=round(time.monotonic() - self.started, 2),
-            error=self.error, task_hash=self.task.content_hash)
+            error=self.error, task_hash=self.task.content_hash, compactions=self.compactions)
 
 
 def generate_safely(policy: Any, conversations: list[list[dict[str, Any]]], tools: list[dict[str, Any]],
@@ -251,6 +265,8 @@ def run_episodes(jobs: list[tuple[Task, int]], policy: Any, cfg: ForgeConfig, *,
                 collect(block=False)
                 continue
 
+            for episode in active:
+                episode.maybe_compact()
             replies = generate_safely(policy, [e.messages for e in active], tools)
             runnable: list[tuple[_Episode, list]] = []
             for episode, reply in zip(active, replies, strict=False):

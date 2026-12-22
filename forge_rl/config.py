@@ -39,6 +39,18 @@ class ModelConfig:
 
 
 @dataclass
+class ContextConfig:
+    # Long episodes (see forge_rl/agent/context.py). Observation shaping applies in evaluation AND GRPO;
+    # history compaction only in forge's own loop (evaluation, forge collect, warm-up data).
+    collapse_repeats: bool = True      # "[previous line repeated 57 more times]"
+    output_budget_chars: int = 0       # total tool output per episode; 0 = unlimited
+    min_output_chars: int = 600        # per-output limit once the budget is spent
+    compaction: str = "none"           # none | elide (older tool outputs become one-line stubs)
+    compact_at: float = 0.75           # share of model.max_model_len that triggers compaction
+    keep_recent_turns: int = 6         # turns whose outputs are never elided
+
+
+@dataclass
 class AgentConfig:
     # "terminal" (built-in) or your own agent: "module:Class" / entry point in group forge_rl.agents.
     type: str = "terminal"
@@ -51,6 +63,7 @@ class AgentConfig:
     # Tools the agent can call: run_command, read_file, write_file, or plugins ("module:tool").
     # None = the agent's own default_tools (the built-in agent: [run_command]).
     tools: list[str] | None = None
+    context: ContextConfig = field(default_factory=ContextConfig)
 
 
 @dataclass
@@ -175,6 +188,13 @@ class RewardConfig:
 
 
 @dataclass
+class AuditConfig:
+    # `forge audit`: non-solutions run against every task (see forge_rl/tasks/audit.py)
+    weak_threshold: float = 0.5        # a non-solution scoring this much marks the task weak
+    partial_threshold: float = 0.05    # above this (and below weak): partial credit for a non-solution
+
+
+@dataclass
 class LearnConfig:
     # `forge learn sft|dpo`: offline learning from the trajectory store (training split only, current task
     # versions, no tampering). SFT reuses warmup.* (epochs, learning rate, lengths) and train.lora.
@@ -227,6 +247,7 @@ class ForgeConfig:
     reward: RewardConfig = field(default_factory=RewardConfig)
     replay: ReplayConfig = field(default_factory=ReplayConfig)
     learn: LearnConfig = field(default_factory=LearnConfig)
+    audit: AuditConfig = field(default_factory=AuditConfig)
     eval: EvalConfig = field(default_factory=EvalConfig)
     paths: PathsConfig = field(default_factory=PathsConfig)
     project_dir: str = "."
@@ -372,6 +393,10 @@ def _check(cfg: ForgeConfig) -> None:
     for key, value in (("model.tool_parser", cfg.model.tool_parser), ("warmup.teacher.tool_parser", cfg.warmup.teacher.tool_parser)):
         if value not in ("auto", "hermes", "qwen3_coder", "mistral", "json"):
             raise ConfigError(f"{key} must be auto, hermes, qwen3_coder, mistral or json")
+    if cfg.agent.context.compaction not in ("none", "elide"):
+        raise ConfigError("agent.context.compaction must be none or elide")
+    if not 0.1 <= cfg.agent.context.compact_at <= 0.98:
+        raise ConfigError("agent.context.compact_at must be between 0.1 and 0.98")
     if cfg.train.curriculum not in ("uniform", "learnability"):
         raise ConfigError("train.curriculum must be uniform or learnability")
     if cfg.eval.backend not in ("auto", "vllm", "hf", "openai"):

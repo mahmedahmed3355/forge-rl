@@ -40,7 +40,19 @@
   verifier that must be offline gets the container disconnected); whole-GPU allocation for task containers
   (`sandbox.task_gpus`), with GPU tasks *unverified* instead of failing where no GPUs are available.
 
+* `agent.context`: long-episode handling. Repeated / numbers-only-differing lines collapse, an episode-wide
+  tool-output budget (`output_budget_chars`), both identical in evaluation and the GRPO environment; history
+  compaction (`compaction: elide`, `Agent.compact()` hook) in forge's own loop. Trajectories record
+  `compactions`.
+* `forge audit`: non-solutions (nop, empty or junk versions of the reference solution's files, paths named in
+  the instruction, wiped workdir, planted reward file) run against every task; verdicts robust / partial /
+  weak, saved to `.forge/audit.json`.
+* Failure analysis: rule-based categories for failed attempts (crashed, tampering, context exceeded, out of
+  time, looping, out of turns, no / malformed tool calls, tool errors, gave up early, near miss, partial,
+  wrong solution); a "Why attempts failed" report section and `forge failures`.
+
 ### Changed
+* The `fix-script` example no longer gives 0.5 to an empty script (found by `forge audit`).
 * `network_mode = "allowlist"` now fails closed (no network) instead of running with full network;
   `forge validate` warns when allowed hosts are listed.
 * Processes alive when the environment is ready (after the healthcheck) are kept by the stray-process sweep

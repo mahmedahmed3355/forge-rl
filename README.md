@@ -112,6 +112,7 @@ by category; the same task id never lands in both splits). Details: [docs/tasks.
 | `forge tasks pull SOURCE [--test-fraction 0.2]` | import Harbor tasks from a folder or git repo, stable stratified train/test split, provenance in `tasks/SOURCES.json` |
 | `forge tasks stats` | tasks per split, category, difficulty and validation status |
 | `forge validate [--split] [--task] [--no-docker]` | prove every task is gradeable (cached per task content) |
+| `forge audit [--split] [--task]` | try to pass each task's tests **without** solving it (empty outputs, junk, wiped workdir, planted reward); weak tests teach shortcuts |
 | `forge try TASK [--model/--run/--endpoint]` | watch the agent work on one task turn by turn, then how it was graded |
 | `forge eval [--model] [--adapter] [--endpoint URL --endpoint-model NAME]` | score any local model, adapter or API model |
 | `forge run [-s key=value ...] [--stages ...]` | the whole pipeline in a new run under `runs/` |
@@ -119,6 +120,7 @@ by category; the same task id never lands in both splits). Details: [docs/tasks.
 | `forge status [run]` | stage-by-stage status and live training reward |
 | `forge report [run] [--open]` | rebuild and open the report |
 | `forge compare run1 run2 ...` | seed studies (mean ± spread) and ablations (which config keys differ) |
+| `forge failures [run] [--label final]` | why attempts failed: looping, out of turns, tool errors, context overflow, near miss... |
 | `forge traj stats / ls / show / export` | the trajectory store: every attempt ever made, exportable for RFT / DPO |
 | `forge collect --teacher / --model` | attempt the training tasks with a teacher (any OpenAI-compatible API) or a local model; keep every attempt |
 | `forge learn sft / dpo` | train an adapter from the store: imitate successes (distillation) or prefer them over failures |
@@ -157,6 +159,15 @@ The reward is the whole training signal, so forge-rl protects it at every step:
 * **Validation** proves the grader can say both "yes" (oracle) and "no" (no-op) before a task is used.
 
 See [SECURITY.md](SECURITY.md) for the threat model and its limits.
+
+## Long episodes
+
+Long-horizon tasks fill the context window with tool output. `agent.context` keeps episodes inside it:
+repeated lines collapse, `output_budget_chars` shrinks later outputs once an episode has seen enough (both in
+evaluation **and** GRPO, so training sees what evaluation sees), and `compaction: elide` replaces older tool
+outputs with one-line stubs near the window's limit in forge's own loop (evaluation, `forge collect`). The
+report's **Why attempts failed** section (and `forge failures`) shows whether attempts die from context
+overflow, timeouts, looping, tool-call errors or wrong solutions, which tells you what to change.
 
 ## Bring your own agent
 

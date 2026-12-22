@@ -14,6 +14,7 @@ from statistics import mean
 from typing import Any
 
 from ..agent.loop import read_jsonl
+from ..eval.failures import ADVICE, ORDER, failure_summary
 from ..eval.metrics import compare
 from .charts import grouped_bars, line_chart
 
@@ -80,14 +81,28 @@ def _evals(run_dir: Path) -> list[dict[str, Any]]:
     return sorted(items, key=order)
 
 
-def _example(run_dir: Path, task_id: str) -> dict[str, Any] | None:
-    before = read_jsonl(run_dir / "eval" / "baseline.trajectories.jsonl")
+def _final_trajectories_path(run_dir: Path) -> Path:
     after_path = run_dir / "eval" / "final.trajectories.jsonl"
     if not after_path.is_file():
         candidates = sorted((run_dir / "eval").glob("step-*.trajectories.jsonl"),
                             key=lambda p: int(p.name.split(".")[0].split("-")[-1]))
         after_path = candidates[-1] if candidates else after_path
-    after = read_jsonl(after_path)
+    return after_path
+
+
+def _failures(run_dir: Path) -> dict[str, Any] | None:
+    out: dict[str, Any] = {}
+    for label, path in (("baseline", run_dir / "eval" / "baseline.trajectories.jsonl"),
+                        ("final", _final_trajectories_path(run_dir))):
+        trajectories = read_jsonl(path)
+        if trajectories:
+            out[label] = failure_summary(trajectories)
+    return out or None
+
+
+def _example(run_dir: Path, task_id: str) -> dict[str, Any] | None:
+    before = read_jsonl(run_dir / "eval" / "baseline.trajectories.jsonl")
+    after = read_jsonl(_final_trajectories_path(run_dir))
     b = [t for t in before if t.task_id == task_id]
     a = [t for t in after if t.task_id == task_id and t.success]
     if not b or not a:
@@ -229,6 +244,7 @@ def collect(run_dir: Path) -> dict[str, Any]:
     }
     data["trajectory_store"] = _store_summary(run_dir, state.get("name") or run_dir.name)
     data["program_shift"] = _program_shift(baseline, final) if baseline and final else []
+    data["failures"] = _failures(run_dir)
     if data["comparison"] and data["comparison"]["newly_solved"]:
         data["example"] = _example(run_dir, data["comparison"]["newly_solved"][0])
     data["insights"] = _insights(data)
@@ -408,6 +424,21 @@ def render_html(data: dict[str, Any]) -> str:
                else "") + "</p>"
             "</section>")
 
+    failures = data.get("failures") or {}
+    if failures:
+        labels = [k for k in ("baseline", "final") if k in failures]
+        kinds = [k for k in ORDER if any(failures[label]["categories"].get(k) for label in labels)]
+        if kinds:
+            head = "".join(f"<th>{'base' if label == 'baseline' else 'trained'}</th>" for label in labels)
+            fail_rows = "".join(
+                f"<tr><td>{_e(kind.replace('_', ' '))}</td>"
+                + "".join(f"<td>{failures[label]['categories'].get(kind, 0)}</td>" for label in labels)
+                + f"<td class='muted'>{_e(ADVICE[kind])}</td></tr>" for kind in kinds)
+            sections.append("<section><h2>Why attempts failed</h2><table><tr><th>reason</th>" + head
+                            + "<th>what it points at</th></tr>" + fail_rows + "</table><p class='muted'>Failed attempts "
+                            "on held-out tasks, classified by rules (forge_rl/eval/failures.py). Also: "
+                            "<code>forge failures</code>.</p></section>")
+
     example = data.get("example")
     if example:
         def cmds(items: list[str]) -> str:
@@ -518,6 +549,16 @@ def render_md(data: dict[str, Any]) -> str:
                   f"| commands / episode | {base['mean_turns']:.1f} | {final['mean_turns']:.1f} |", "",
                   f"Change: {cmp_['delta_pass@1']:+.1%} (95% CI {lo:+.1%} to {hi:+.1%}) — {cmp_['verdict']}", ""]
     lines += ["## What the agent learned", ""] + [f"- {i}" for i in data["insights"]] + [""]
+    failures = data.get("failures") or {}
+    if failures:
+        labels = [k for k in ("baseline", "final") if k in failures]
+        kinds = [k for k in ORDER if any(failures[label]["categories"].get(k) for label in labels)]
+        if kinds:
+            lines += ["## Why attempts failed", "", "| reason | " + " | ".join(labels) + " |",
+                      "|---|" + "---|" * len(labels)]
+            lines += [f"| {k.replace('_', ' ')} | " + " | ".join(str(failures[label]["categories"].get(k, 0))
+                                                             for label in labels) + " |" for k in kinds]
+            lines.append("")
     if data["evals"]:
         lines += ["## Checkpoints", "", "| checkpoint | step | pass@1 |", "|---|---|---|"]
         lines += [f"| {e['label']} | {e['step'] if e['step'] is not None else ''} | {e['pass@1']:.1%} |"
