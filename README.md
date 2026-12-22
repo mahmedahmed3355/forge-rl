@@ -151,8 +151,14 @@ The reward is the whole training signal, so forge-rl protects it at every step:
   sets `no-new-privileges`; `strict` also runs the agent as an unprivileged user that cannot modify system
   files or the tools the tests use. CPU, memory, PID and (optionally) disk limits apply to every container.
 * **Grading isolation**: before the tests run in the agent's container, every process the agent left
-  running is killed. Tasks can instead use Harbor's **separate verifier**: only the declared `artifacts` are
-  copied to a fresh container, and the agent's container is removed before grading.
+  running is killed and `/logs/verifier` and `/tests` are recreated. Tasks can instead use Harbor's
+  **separate verifier**: only the declared `artifacts` are copied to a fresh container, and the agent's
+  container is removed before grading.
+* **Toolchain integrity**: in a shared container the Docker daemon (not the container) reports what the
+  agent changed; a shadowed or modified shell, Python or pytest, a `sitecustomize.py`, a root-level
+  `conftest.py` / `pytest.ini` or an `/etc/ld.so.preload` scores 0. (A test plants a disguised fake `bash`
+  that only lies to the tests: without the check it gets reward 1, with it 0.)
+* **Verifier audit**: `forge audit` tries to pass each task with non-solutions before you train on it.
 * **One reward policy** (`forge_rl/reward.py`) for training and evaluation: raw verifier reward → clamped →
   security penalty (touching `/logs/verifier`, the reward files or `/solution` scores 0) → final reward,
   with the reasons recorded for every episode.

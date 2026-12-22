@@ -34,12 +34,13 @@ class VerifyResult:
     error: str | None = None
     duration_sec: float = 0.0
     stray_processes: int = 0            # agent processes killed before the tests ran
+    integrity: list[dict[str, str]] = field(default_factory=list)   # grader-toolchain tampering (integrity.py)
 
     def to_dict(self) -> dict[str, Any]:
         return {"reward": self.reward, "raw_reward": self.raw_reward, "rewards": self.rewards,
                 "exit_code": self.exit_code, "output_tail": self.output[-4000:],
                 "error": self.error, "duration_sec": round(self.duration_sec, 2),
-                "stray_processes": self.stray_processes}
+                "stray_processes": self.stray_processes, "integrity": self.integrity}
 
 
 def parse_reward(json_text: str | None, txt_text: str | None) -> tuple[float | None, dict[str, float], str | None]:
@@ -158,7 +159,19 @@ class TaskRuntime:
         left = self.agent_time_left()
         return max(1.0, min(timeout, left)) if left is not None else timeout
 
-    _VERIFY_PREP = f"rm -f {REWARD_TXT} {REWARD_JSON}; mkdir -p /logs/verifier; chmod 777 /logs/verifier"
+    # A fresh /logs/verifier: whatever the agent left there (planted rewards, a symlink, a directory named
+    # reward.json) is gone before the tests start.
+    _VERIFY_PREP = "rm -rf /logs/verifier; mkdir -p /logs/verifier && chmod 777 /logs/verifier"
+
+    def _integrity_wanted(self) -> bool:
+        return (self.cfg.reward.integrity_check and self.task.verifier_mode == "shared"
+                and not self.task.metadata.get("forge_toolchain_changes_expected", False))
+
+    def _integrity(self) -> list[dict[str, str]]:
+        if not self._integrity_wanted() or not hasattr(self.sandbox, "changed_paths"):
+            return []
+        from .integrity import integrity_flags
+        return integrity_flags(self.sandbox.changed_paths())
 
     def _should_kill_strays(self) -> bool:
         keep = self.task.metadata.get("forge_keep_processes", False)
@@ -168,7 +181,8 @@ class TaskRuntime:
         return f"bash {TESTS_DIR}/test.sh"
 
     def _finish_verify(self, result: ExecResult, json_text: str | None, txt_text: str | None,
-                       started: float, strays: int = 0) -> VerifyResult:
+                       started: float, strays: int = 0,
+                       integrity: list[dict[str, str]] | None = None) -> VerifyResult:
         raw, values, error = parse_reward(json_text, txt_text)
         if result.timed_out:
             error = f"verifier timed out after {int(self.task.verifier_timeout_sec)}s" + (
@@ -176,7 +190,8 @@ class TaskRuntime:
         reward = 0.0 if raw is None else min(1.0, max(0.0, raw))
         return VerifyResult(reward=reward, raw_reward=raw, rewards=values, exit_code=result.exit_code,
                             output=result.output[-20000:], error=error if raw is None or result.timed_out else None,
-                            duration_sec=time.monotonic() - started, stray_processes=strays)
+                            duration_sec=time.monotonic() - started, stray_processes=strays,
+                            integrity=integrity or [])
 
     def _healthcheck(self) -> tuple[str, float, float, float, float, int]:
         hc = self.task.healthcheck or {}
@@ -255,6 +270,7 @@ class TaskRuntime:
                 strays = self.sandbox.kill_strays()
             if self._isolate_for_verifier() and hasattr(self.sandbox, "disconnect_network"):
                 self.sandbox.disconnect_network()
+            integrity = self._integrity()
             self.sandbox.exec(self._VERIFY_PREP, timeout=60, user="root")
             self.sandbox.copy_in(self.task.tests_dir, TESTS_DIR)
             result = self.sandbox.exec(self._verify_command(), timeout=self.task.verifier_timeout_sec,
@@ -264,7 +280,7 @@ class TaskRuntime:
         except (SandboxError, OSError) as exc:
             return VerifyResult(0.0, error=f"sandbox error during verification: {exc}",
                                 duration_sec=time.monotonic() - started)
-        return self._finish_verify(result, json_text, txt_text, started, strays)
+        return self._finish_verify(result, json_text, txt_text, started, strays, integrity)
 
     # ------------------------------------------------------- separate mode
     def _verify_separate(self) -> VerifyResult:
@@ -340,6 +356,7 @@ class TaskRuntime:
                 strays = await self.sandbox.akill_strays()
             if self._isolate_for_verifier() and hasattr(self.sandbox, "adisconnect_network"):
                 await self.sandbox.adisconnect_network()
+            integrity = await asyncio.to_thread(self._integrity)
             await self.sandbox.aexec(self._VERIFY_PREP, timeout=60, user="root")
             await asyncio.to_thread(self.sandbox.copy_in, self.task.tests_dir, TESTS_DIR)
             result = await self.sandbox.aexec(self._verify_command(), timeout=self.task.verifier_timeout_sec,
@@ -349,7 +366,7 @@ class TaskRuntime:
         except (SandboxError, OSError) as exc:
             return VerifyResult(0.0, error=f"sandbox error during verification: {exc}",
                                 duration_sec=time.monotonic() - started)
-        return self._finish_verify(result, json_text, txt_text, started, strays)
+        return self._finish_verify(result, json_text, txt_text, started, strays, integrity)
 
     async def aclose(self) -> None:
         if self.sandbox is not None:

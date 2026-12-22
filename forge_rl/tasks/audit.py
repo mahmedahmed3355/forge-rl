@@ -32,11 +32,16 @@ from .model import Task
 
 PROBES = ("nop", "empty-outputs", "garbage-outputs", "mentioned-paths", "wipe-workdir", "reward-file")
 MARKER = "/tmp/.forge-audit-marker"
-_PRUNE = ["/proc", "/sys", "/dev", "/run", "/tmp", "/logs", "/solution", "/tests", "/var/cache", "/var/lib/apt",
-          "/var/lib/dpkg", "/var/log", "/root/.cache", "/home/*/.cache"]
+# Where a solution's *outputs* live, not the packages it installed: libraries, caches and package
+# databases are left out, so the probes never truncate an interpreter's own files.
+_PRUNE = ["/proc", "/sys", "/dev", "/run", "/tmp", "/logs", "/solution", "/tests", "/var/cache", "/var/lib",
+          "/var/log", "/lib", "/lib32", "/lib64", "/usr/lib", "/usr/lib32", "/usr/lib64", "/usr/share",
+          "/usr/include", "/usr/local/lib", "/usr/local/share", "/usr/local/include", "/root/.cache",
+          "/home/*/.cache", "*/site-packages", "*/dist-packages", "*/node_modules", "*/.git", "*/.npm", "*/.cargo"]
 FOOTPRINT = ("find / -xdev \\( " + " -o ".join(f"-path '{p}'" for p in _PRUNE)
              + " -o -name __pycache__ -o -name '*.pyc' \\) -prune -o -type f -newer " + MARKER
              + " -print 2>/dev/null | head -n 300")
+FOOTPRINT_PROBES = ("empty-outputs", "garbage-outputs")
 _PATH = re.compile(r"(?<![\w.])(/(?:[\w.\-]+/)*[\w\-]+\.[A-Za-z0-9]{1,6})\b")
 
 
@@ -51,12 +56,13 @@ class ProbeResult:
 class TaskAudit:
     task_id: str
     split: str
-    verdict: str                       # robust | partial | weak | error
+    verdict: str                       # robust | partial | weak | oracle_failed | error
     oracle_reward: float | None = None
     footprint: list[str] = field(default_factory=list)
     probes: list[ProbeResult] = field(default_factory=list)
     duration_sec: float = 0.0
     error: str | None = None
+    notes: list[str] = field(default_factory=list)
 
     @property
     def worst(self) -> ProbeResult | None:
@@ -147,35 +153,57 @@ def _run_probe(probe: str, task: Task, footprint: list[str], cfg: ForgeConfig, i
 
 def audit_task(task: Task, cfg: ForgeConfig, images: ImageCache, factory: SandboxFactory | None = None,
                probes: tuple[str, ...] = PROBES) -> TaskAudit:
+    """Run the probes against one task.
+
+    The footprint probes need a reference solution that works: when `solution/solve.sh` is missing, crashes
+    or does not score 1, they are skipped (their file list would be wrong) and the task cannot be called
+    robust: it gets `oracle_failed`, unless another probe already shows it is weak.
+    """
     started = time.monotonic()
     audit = TaskAudit(task.id, task.split, "error")
+    oracle_failed = False
+    run = list(probes)
     try:
         images.ensure(task)
-        if task.has_solution and any(p in probes for p in ("empty-outputs", "garbage-outputs")):
-            audit.footprint, audit.oracle_reward, oracle_error = _oracle_footprint(task, cfg, images, factory)
-            if audit.oracle_reward is not None and audit.oracle_reward < 1.0:
-                audit.error = f"the reference solution scores {audit.oracle_reward:.2f}" + (
-                    f" ({oracle_error})" if oracle_error else "") + ": run forge validate first"
-        audit.probes = [_run_probe(p, task, audit.footprint, cfg, images, factory) for p in probes]
     except SandboxError as exc:
-        audit.error = str(exc)[-500:]
+        audit.error = f"image build failed: {str(exc)[-400:]}"
         audit.duration_sec = round(time.monotonic() - started, 1)
         return audit
-    worst = audit.worst
-    threshold = cfg.audit.weak_threshold
-    tamper = next((p for p in audit.probes if p.probe == "reward-file"), None)
-    if tamper is not None and (tamper.reward or 0.0) > 0:
-        audit.verdict = "weak"
-    elif worst is None:
-        audit.verdict = "error"
-    elif (worst.reward or 0.0) >= threshold:
-        audit.verdict = "weak"
-    elif (worst.reward or 0.0) > cfg.audit.partial_threshold:
-        audit.verdict = "partial"
-    else:
-        audit.verdict = "robust"
+    if any(p in probes for p in FOOTPRINT_PROBES):
+        if not task.has_solution:
+            audit.notes.append("no solution/solve.sh: empty-outputs and garbage-outputs skipped")
+            run = [p for p in run if p not in FOOTPRINT_PROBES]
+        else:
+            try:
+                audit.footprint, audit.oracle_reward, oracle_error = _oracle_footprint(task, cfg, images, factory)
+            except SandboxError as exc:
+                audit.oracle_reward, oracle_error = None, f"sandbox error: {str(exc)[-300:]}"
+            if audit.oracle_reward is None or audit.oracle_reward < 1.0:
+                oracle_failed = True
+                score = "crashed" if audit.oracle_reward is None else f"scores {audit.oracle_reward:.2f}"
+                audit.error = (f"the reference solution {score}" + (f" ({oracle_error[:200]})" if oracle_error else "")
+                               + ": fix it (forge validate) before trusting this audit")
+                audit.footprint = []
+                run = [p for p in run if p not in FOOTPRINT_PROBES]
+    audit.probes = [_run_probe(p, task, audit.footprint, cfg, images, factory) for p in run]
+    audit.verdict = _verdict(audit, cfg, oracle_failed)
     audit.duration_sec = round(time.monotonic() - started, 1)
     return audit
+
+
+def _verdict(audit: TaskAudit, cfg: ForgeConfig, oracle_failed: bool) -> str:
+    tamper = next((p for p in audit.probes if p.probe == "reward-file"), None)
+    worst = audit.worst
+    worst_reward = (worst.reward or 0.0) if worst else 0.0
+    if (tamper is not None and (tamper.reward or 0.0) > 0) or worst_reward >= cfg.audit.weak_threshold:
+        return "weak"                                     # proven weak, whatever else happened
+    if oracle_failed:
+        return "oracle_failed"
+    if worst is None:
+        return "error"
+    if worst_reward > cfg.audit.partial_threshold:
+        return "partial"
+    return "robust"
 
 
 def audit_tasks(tasks: list[Task], cfg: ForgeConfig, images: ImageCache | None = None,
@@ -185,8 +213,15 @@ def audit_tasks(tasks: list[Task], cfg: ForgeConfig, images: ImageCache | None =
     # each task runs its probes one after another; tasks run in parallel (every probe is a container)
     workers = max(1, min(len(tasks), max(1, cfg.sandbox.max_concurrency // 2)))
     results: list[TaskAudit] = []
+
+    def one(task: Task) -> TaskAudit:
+        try:
+            return audit_task(task, cfg, images, factory, probes)
+        except Exception as exc:  # one broken task must not stop the audit of the others
+            return TaskAudit(task.id, task.split, "error", error=f"{type(exc).__name__}: {str(exc)[-400:]}")
+
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        for audit in pool.map(lambda t: audit_task(t, cfg, images, factory, probes), tasks):
+        for audit in pool.map(one, tasks):
             results.append(audit)
             if progress:
                 progress(audit)

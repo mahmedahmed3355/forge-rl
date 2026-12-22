@@ -24,12 +24,20 @@ runner = CliRunner(env={"COLUMNS": "200"})
 
 
 # ---------------------------------------------------------------- context
-def test_collapse_repeats():
-    text = "start\n" + "warning: retry\n" * 50 + "progress 1/100\nprogress 2/100\nprogress 3/100\nprogress 99/100\ndone"
-    out = collapse_repeats(text)
-    assert "warning: retry\n[previous line repeated 49 more time(s)]" in out
-    assert "progress 1/100\nprogress 99/100\n[similar lines repeated 2 more time(s)]" in out
-    assert out.endswith("done") and len(out) < len(text) / 5
+def test_collapse_repeats_keeps_information():
+    text = "start\n" + "warning: retry\n" * 50 + "done"
+    assert collapse_repeats(text) == "start\nwarning: retry\n[previous line repeated 49 more time(s)]\ndone"
+    progress = "\n".join(f"step {i}/200 loss 0.{i}" for i in range(40))
+    out = collapse_repeats(progress)
+    assert out.splitlines()[:3] == ["step 0/200 loss 0.0", "step 1/200 loss 0.1", "step 2/200 loss 0.2"]
+    assert "[34 similar line(s) omitted: only numbers differ]" in out and out.endswith("step 39/200 loss 0.39")
+    # diagnostics that differ only in numbers are never folded: each line may be the one that matters
+    errors = "\n".join(f"src/app.py:{i}: error: undefined name" for i in range(30))
+    assert collapse_repeats(errors) == errors
+    asserts = "\n".join(f"assert {i} == {i + 1}" for i in range(15))
+    assert collapse_repeats(asserts) == asserts
+    assert collapse_repeats("\n".join(f"item {i}" for i in range(9))).count("\n") == 8   # short runs stay
+    assert collapse_repeats("Downloading 10%\rDownloading 50%\rDownloading 100%\nok") == "Downloading 100%\nok"
     assert collapse_repeats("a\nb\na") == "a\nb\na"
 
 

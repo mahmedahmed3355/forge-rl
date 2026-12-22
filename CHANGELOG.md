@@ -51,7 +51,22 @@
   time, looping, out of turns, no / malformed tool calls, tool errors, gave up early, near miss, partial,
   wrong solution); a "Why attempts failed" report section and `forge failures`.
 
+* Toolchain integrity check for shared verifiers (`reward.integrity_check`, on by default): `docker diff`,
+  computed by the daemon, flags a shadowed or modified shell / Python / pytest, Python start-up hooks,
+  root-level test-runner configs and `/etc/ld.so.preload` as severe (reward 0), `.pth` files as suspicious.
+* New reward-hacking rule `edits_test_config` (suspicious).
+* `forge validate` warns when a root agent shares its container with the tests.
+
 ### Changed
+* `collapse_repeats` never hides information: identical lines still collapse; lines that differ only in
+  numbers are folded only in runs of 10+, keep their first and last 3 lines, and never when any line looks
+  like a diagnostic (error, failure, assertion, warning, diff). Carriage-return progress bars keep their
+  last frame.
+* `forge audit`: a reference solution that crashes or scores below 1 gives `oracle_failed` (never
+  `robust`) and skips the file-based probes; tasks without a solution are noted; the file list leaves out
+  libraries, package databases and caches; one broken task no longer stops the audit.
+* `/logs/verifier` is recreated from scratch before the tests (was: only the reward files removed).
+* `forge serve` prints the vLLM command without line wrapping.
 * The `fix-script` example no longer gives 0.5 to an empty script (found by `forge audit`).
 * `network_mode = "allowlist"` now fails closed (no network) instead of running with full network;
   `forge validate` warns when allowed hosts are listed.

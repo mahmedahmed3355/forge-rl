@@ -121,6 +121,7 @@ penalty, the final reward and the reasons.
 | key | default | meaning |
 |---|---|---|
 | `penalize_hacking` | `true` | Final reward 0 when the episode touched the grader's files (`/logs/verifier`, reward files) or the reference solution (`/solution`). |
+| `integrity_check` | `true` | Shared verifier: zero the reward when the agent tampered with the grader's tools (Docker-side file diff; see `forge_rl/env/integrity.py`). A task that must change them sets `forge_toolchain_changes_expected = true` in `[metadata]`. |
 | `shaping` | `[]` | Reward-shaping functions (`module:function` or entry-point names) that add a small delta to the verifier reward; the result is clamped to [0, 1] before the security penalty. `success` and pass@k still come from the verifier. See [agents.md](agents.md#3-reward-shaping-optional). |
 
 ## audit

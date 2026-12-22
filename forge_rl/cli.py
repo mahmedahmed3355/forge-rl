@@ -465,8 +465,9 @@ def audit(project: str = ProjectOpt, overrides: Optional[list[str]] = SetOpt,
     table = Table(header_style="bold")
     for column in ("split", "task", "verdict", *probes, "notes"):
         table.add_column(column, overflow="fold")
-    colors = {"robust": "green", "partial": "yellow", "weak": "red", "error": "red"}
-    for item in sorted(results, key=lambda r: (["weak", "error", "partial", "robust"].index(r.verdict), r.task_id)):
+    order = ["weak", "oracle_failed", "error", "partial", "robust"]
+    colors = {"robust": "green", "partial": "yellow", "weak": "red", "oracle_failed": "red", "error": "red"}
+    for item in sorted(results, key=lambda r: (order.index(r.verdict), r.task_id)):
         by_probe = {p.probe: p for p in item.probes}
         cells = []
         for name in probes:
@@ -477,11 +478,15 @@ def audit(project: str = ProjectOpt, overrides: Optional[list[str]] = SetOpt,
                 color = "red" if result.reward >= cfg.audit.weak_threshold else (
                     "yellow" if result.reward > cfg.audit.partial_threshold else "green")
                 cells.append(f"[{color}]{result.reward:.2f}[/]")
-        notes = item.error or "; ".join(f"{p.probe}: {p.detail}" for p in item.probes if p.detail)
+        notes = "; ".join([*([item.error] if item.error else []), *item.notes,
+                           *(f"{p.probe}: {p.detail}" for p in item.probes if p.detail)])
         table.add_row(item.split, item.task_id, f"[{colors[item.verdict]}]{item.verdict}[/]", *cells, notes[:300])
     console.print(table)
-    counts = {v: sum(1 for r in results if r.verdict == v) for v in ("robust", "partial", "weak", "error")}
+    counts = {v: sum(1 for r in results if r.verdict == v) for v in order}
     console.print(" ".join(f"{k}: {v}" for k, v in counts.items()) + f"   full report: {out}")
+    if counts["oracle_failed"]:
+        console.print("[red]oracle_failed: the reference solution does not pass its own tests, so the audit cannot "
+                      "say the task is robust; run forge validate on it[/]")
     if counts["weak"]:
         console.print("[red]weak tasks reward a non-solution: strengthen their tests (check the content, not "
                       "only that files exist) or keep them out of training[/]")
@@ -758,7 +763,7 @@ def serve(run: Optional[str] = typer.Argument(None, help="Run whose trained agen
     spec_path.write_text(json.dumps(spec, indent=2, ensure_ascii=False), encoding="utf-8")
     console.print(f"tool-call format: [bold]{fmt}[/] ({why})")
     console.print(f"agent spec (system prompt, tools, turn budget): {spec_path}")
-    console.print(format_command(command), markup=False, highlight=False)
+    console.print(format_command(command), markup=False, highlight=False, soft_wrap=True)   # copy-pasteable
     if dry_run:
         return
     if shutil.which("vllm") is None:

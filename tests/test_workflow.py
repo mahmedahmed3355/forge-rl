@@ -235,7 +235,7 @@ def test_serve_a_run_adapter(tmp_path):
     run.save()
     result = runner.invoke(app, ["serve", "r1", "-p", str(project), "--dry-run"])
     assert result.exit_code == 0, result.output
-    assert f"--lora-modules forge-agent={adapter}" in result.output.replace("\n", "")
+    assert f"--lora-modules forge-agent={adapter}" in " ".join(result.output.split())
     assert "--max-lora-rank 64" in result.output and "--tool-call-parser hermes" in result.output
     assert (run.dir / "agent.json").is_file()
 

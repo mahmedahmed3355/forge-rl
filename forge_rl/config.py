@@ -185,6 +185,9 @@ class RewardConfig:
     # Reward shaping plugins ("module:function"); each returns a delta added to the verifier reward
     # (result clamped to [0, 1]). See forge_rl/reward.py.
     shaping: list[str] = field(default_factory=list)
+    # Shared verifier: ask Docker which files the agent changed and zero the reward for tampering with the
+    # grader's tools (fake pytest/bash, sitecustomize.py, /conftest.py, ld.so.preload...). See env/integrity.py.
+    integrity_check: bool = True
 
 
 @dataclass

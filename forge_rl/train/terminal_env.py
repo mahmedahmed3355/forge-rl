@@ -165,10 +165,10 @@ def make_terminal_env(tasks: dict[str, Task], cfg: ForgeConfig, *, images: Image
                     await runtime.aclose()
                 except Exception:
                     runtime.close_in_background()
-            flags = scan_commands(self._commands)
             if verdict is None:
                 from ..env.runtime import VerifyResult
                 verdict = VerifyResult(0.0, error=f"environment failed to start: {self._start_error}")
+            flags = scan_commands(self._commands) + list(verdict.integrity)   # commands + filesystem evidence
             deltas = shaping_deltas(shaping, task, verdict, self._commands)
             record = score(verdict, flags, cfg.reward.penalize_hacking, deltas)
             self.last_record = {"task": task, "record": record, "flags": flags, "commands": list(self._commands),

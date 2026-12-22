@@ -231,6 +231,15 @@ class DockerSandbox:
             if proc.returncode != 0:
                 raise SandboxError(f"cannot disconnect the network: {proc.stderr.strip()[-500:]}")
 
+    def changed_paths(self) -> list[tuple[str, str]]:
+        """Files added / changed / deleted against the image, as the Docker daemon sees them (the
+        container cannot lie about this)."""
+        from .integrity import parse_docker_diff
+        proc = subprocess.run([self.docker, "diff", self.name], capture_output=True, text=True, timeout=300)
+        if proc.returncode != 0:
+            raise SandboxError(f"docker diff failed: {proc.stderr.strip()[-300:]}")
+        return parse_docker_diff(proc.stdout)
+
     async def adisconnect_network(self) -> None:
         await asyncio.to_thread(self.disconnect_network)
 

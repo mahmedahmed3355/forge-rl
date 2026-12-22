@@ -4,8 +4,9 @@ Long-horizon tasks run for hundreds of tool calls; tool output is what fills the
 
 1. Observation shaping (`ObservationBudget`), applied the same way in forge's own loop and in the GRPO
    environment, so the model is trained on exactly the observations it is evaluated with:
-   * repeated lines collapse ("[line repeated 57 more times]"), including lines that differ only in numbers
-     (progress bars, timestamps, counters);
+   * identical repeated lines collapse ("[previous line repeated 57 more times]"); long runs of lines that
+     differ only in numbers (progress bars, counters) keep their first and last lines; diagnostic lines
+     (errors, failures, assertions, warnings, diffs) are never folded;
    * every output is cut to `agent.max_output_chars`, keeping the head and the tail;
    * with `agent.context.output_budget_chars`, once an episode has received that much tool output, later
      outputs are cut to `min_output_chars`: the agent keeps working, it just sees less of each output.
@@ -28,28 +29,57 @@ _DIGITS = re.compile(r"\d+")
 ELIDED = "[output elided to save context: {chars} characters"
 
 
-def collapse_repeats(text: str, min_run: int = 3) -> str:
-    """Collapse runs of identical (or identical-but-for-numbers) consecutive lines."""
-    lines = text.split("\n")
-    if len(lines) < min_run:
-        return text
-    out: list[str] = []
+# Lines that may carry the one fact the agent needs: never folded into "similar lines".
+_SIGNAL = re.compile(r"error|fail|exception|traceback|assert|warn|panic|fatal|denied|refused|not found|no such|"
+                     r"expected|mismatch|undefined|segmentation|abort|killed|timed? ?out|invalid|cannot|can't|"
+                     r"unable|missing|differ|^\s*[-+]{1,3}\s|^E\s", re.IGNORECASE)
+
+
+def _frames(text: str) -> list[str]:
+    """Split into lines; a line redrawn with carriage returns (progress bars) keeps only its last frame."""
+    lines = []
+    for line in text.split("\n"):
+        line = line.rstrip("\r")
+        if "\r" in line:
+            line = line.rsplit("\r", 1)[-1]
+        lines.append(line)
+    return lines
+
+
+def collapse_repeats(text: str, min_run: int = 3, similar_run: int = 10, keep: int = 3) -> str:
+    """Shorten repetitive output without hiding information:
+
+    * identical consecutive lines (min_run or more) become one line plus "[previous line repeated N more
+      times]": nothing is lost but the count, which is given;
+    * long runs (similar_run or more) of lines that differ only in their numbers (progress, counters,
+      timestamps) keep their first and last `keep` lines plus a count, unless any line in the run looks like
+      a diagnostic (error, failure, assertion, warning, diff line...): those runs are always kept whole.
+    """
+    lines = _frames(text)
+    exact: list[str] = []
     i = 0
     while i < len(lines):
-        key = _DIGITS.sub("#", lines[i].strip())
         j = i + 1
-        while j < len(lines) and _DIGITS.sub("#", lines[j].strip()) == key:
+        while j < len(lines) and lines[j] == lines[i]:
             j += 1
-        run = j - i
-        if run >= min_run and key:
-            exact = all(lines[k] == lines[i] for k in range(i, j))
-            out.append(lines[i])
-            if not exact:
-                out.append(lines[j - 1])           # last state of a progress bar / counter
-            more = run - (1 if exact else 2)
-            out.append(f"[{'previous line' if exact else 'similar lines'} repeated {more} more time(s)]")
+        if j - i >= min_run and lines[i].strip():
+            exact += [lines[i], f"[previous line repeated {j - i - 1} more time(s)]"]
         else:
-            out.extend(lines[i:j])
+            exact += lines[i:j]
+        i = j
+    out: list[str] = []
+    i = 0
+    while i < len(exact):
+        key = _DIGITS.sub("#", exact[i].strip())
+        j = i + 1
+        while j < len(exact) and _DIGITS.sub("#", exact[j].strip()) == key:
+            j += 1
+        run = exact[i:j]
+        if (len(run) >= similar_run and key and key != exact[i].strip()
+                and not any(_SIGNAL.search(line) for line in run)):
+            out += [*run[:keep], f"[{len(run) - 2 * keep} similar line(s) omitted: only numbers differ]", *run[-keep:]]
+        else:
+            out += run
         i = j
     return "\n".join(out)
 

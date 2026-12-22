@@ -158,6 +158,12 @@ def static_checks(task: Task) -> list[Check]:
 def environment_checks(task: Task, cfg: ForgeConfig, gpus_available: int | None) -> list[Check]:
     """Checks that depend on this machine and this agent, not only on the task folder."""
     checks: list[Check] = []
+    root_agent = not (task.agent_user or cfg.sandbox.default_user) and cfg.sandbox.security != "strict"
+    if root_agent and task.verifier_mode == "shared":
+        checks.append(Check("isolation", WARN, "the agent runs as root and the tests run in its container, so it "
+                                               "could alter the grader's tools; forge checks for this "
+                                               "(reward.integrity_check), but prefer [agent] user = \"1000\", "
+                                               "sandbox.security: strict or a separate verifier"))
     if task.mcp_servers:
         from ..agent.tools import MCP_TOOLS
         try:

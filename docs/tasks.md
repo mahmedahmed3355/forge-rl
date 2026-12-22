@@ -159,7 +159,11 @@ forge audit --split train -t my-task --probe empty-outputs
 ```
 
 Verdicts: `robust` (no non-solution earns reward), `partial` (some partial credit), `weak` (a non-solution
-reaches `audit.weak_threshold`, default 0.5). Results are saved to `.forge/audit.json`. Fix weak tasks before
+reaches `audit.weak_threshold`, default 0.5), `oracle_failed` (the reference solution crashed or did not
+score 1: the file-based probes are skipped and the task is never called robust; fix it with
+`forge validate`). Without `solution/solve.sh` the file-based probes are skipped and noted. The file list
+comes from what the reference solution wrote outside libraries, package databases and caches, so the
+probes never truncate an interpreter's own files. Results are saved to `.forge/audit.json`. Fix weak tasks before
 training on them: check the content of the outputs, test behaviour on fresh inputs, compare against values
 the agent cannot see. (The `fix-script` example had exactly this problem, giving 0.5 to an empty script,
 until the audit caught it.)

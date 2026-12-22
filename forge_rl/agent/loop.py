@@ -167,7 +167,7 @@ class _Episode:
             self.runtime.close()
 
     def to_trajectory(self, verdict: VerifyResult, policy_name: str, threshold: float) -> Trajectory:
-        flags = scan_commands(self.commands)
+        flags = scan_commands(self.commands) + list(verdict.integrity)   # commands + filesystem evidence
         deltas = shaping_deltas(self.shaping, self.task, verdict, self.commands)
         record = score(verdict, flags, self.cfg.reward.penalize_hacking, deltas)
         return Trajectory(
