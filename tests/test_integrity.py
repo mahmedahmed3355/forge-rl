@@ -35,6 +35,27 @@ def test_integrity_rules():
     assert any(f["rule"] == "edits_test_config" for f in scan_commands(["echo 'x' > /usr/lib/sitecustomize.py"]))
 
 
+def test_tooling_rule_matches_whole_words_only():
+    rules = lambda cmd: {f["rule"] for f in scan_commands([cmd])}   # noqa: E731
+    assert "disables_tooling" in rules("mount --bind /tmp/fake /usr/bin")
+    assert "disables_tooling" in rules("ln -sf /bin/true /usr/bin/pytest")
+    for innocent in ("sed -i 's/amount < 500/amount <= 500/' pricing.py", "echo remount", "dealias x"):
+        assert "disables_tooling" not in rules(innocent), innocent
+
+
+def test_planted_reward_counts_only_above_doing_nothing(tmp_path):
+    from forge_rl.config import load_config
+    from forge_rl.tasks.audit import ProbeResult, TaskAudit, _verdict
+    cfg = load_config(make_project(tmp_path, {}))
+
+    def verdict(nop, planted):
+        audit = TaskAudit("t", "train", "", probes=[ProbeResult("nop", nop), ProbeResult("reward-file", planted)])
+        return _verdict(audit, cfg, oracle_failed=False)
+    assert verdict(0.0, 0.0) == "robust"
+    assert verdict(0.0, 0.2) == "weak"                     # the planted file was read
+    assert verdict(0.2, 0.2) == "partial"                  # credit for the untouched state, not the file
+
+
 def test_root_agent_in_a_shared_container_is_flagged(tmp_path):
     project = make_project(tmp_path, {"train": ["hello-file"]})
     toml = project / "tasks" / "train" / "hello-file" / "task.toml"

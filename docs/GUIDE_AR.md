@@ -118,23 +118,9 @@ eval:
 
 ## مفيش عندك GPU؟
 
-### Kaggle (ببلاش)
+### الموديل على جهاز والكونتينرات على جهاز تاني
 
-Kaggle بيدّيك GPU ببلاش، بس مينفعش تشغّل عليه Docker. الحل إن التدريب يشتغل على الـ GPU بتاع Kaggle، والـ containers تشتغل على جهازك انت. الاتنين بيتكلموا عن طريق SSH جوه شبكة Tailscale خاصة، فمفيش حاجة بتتفتح على النت.
-
-1. على جهازك:
-   ```bash
-   git clone https://github.com/mahmedahmed3355/forge-rl && cd forge-rl
-   ssh-keygen -t ed25519 -N "" -f ~/forge_kaggle
-   bash scripts/remote_docker/host_setup.sh "$(cat ~/forge_kaggle.pub)"
-   ```
-   السكريبت ده بيسطّب Docker وSSH وTailscale لو مش موجودين، وفي الآخر بيطبعلك القيمتين اللي هتحتاجهم في الـ notebook.
-2. من لوحة تحكم Tailscale، اعمل auth key، وعلّم على Reusable وEphemeral.
-3. ارفع `scripts/kaggle/forge_rl_kaggle.ipynb` على Kaggle، وشغّل GPU T4 والإنترنت من الإعدادات.
-4. ضيف الـ secrets دي: `TS_AUTHKEY` و`FORGE_SSH_KEY` و`FORGE_DOCKER_HOST_ADDR` و`FORGE_DOCKER_USER`.
-5. شغّل الخلايا بالترتيب. وخلي جهازك صاحي وعلى النت طول ما التدريب شغال.
-
-التفاصيل في [kaggle.md](kaggle.md).
+لو جهاز الـ GPU مش بيشغّل Docker، ممكن الكونتينرات تشتغل على جهاز تاني عن طريق SSH: `sandbox.docker_host: ssh://forge-docker`. الخطوات في [remote-docker.md](remote-docker.md). (Kaggle مش بيسمح بده: الجلسة بتعيد التشغيل أول ما الـ VPN يشتغل، علشان كده شيلنا دعمه.)
 
 ### Google Cloud بالـ $300
 

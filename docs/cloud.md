@@ -42,8 +42,7 @@ $300 trial credit is kept and spent first), then request quota for *GPUs (all re
 GPUs* in your region (IAM & Admin → Quotas). Approval can take a while, so request it early. After the
 upgrade, usage beyond the credit is charged to your card: stop the VM when you are not training.
 
-No GPU at all? See [kaggle.md](kaggle.md): train on Kaggle's free GPU with the containers on your own
-machine.
+Model on one machine, containers on another: see [remote-docker.md](remote-docker.md).
 
 ## Set up the machine
 

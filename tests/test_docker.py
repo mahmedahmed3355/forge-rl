@@ -147,7 +147,7 @@ def test_separate_verifier_sees_only_artifacts(project):
 @pytest.mark.skipif(not __import__("os").environ.get("FORGE_TEST_DOCKER_HOST"),
                     reason="set FORGE_TEST_DOCKER_HOST (e.g. ssh://forge-docker) to test a remote Docker host")
 def test_remote_docker_host(project, monkeypatch):
-    """Kaggle / Colab mode: containers run on another machine reached through DOCKER_HOST."""
+    """Remote Docker host: containers run on another machine reached through DOCKER_HOST."""
     import os
     host = os.environ["FORGE_TEST_DOCKER_HOST"]
     monkeypatch.setenv("DOCKER_HOST", "")                    # restored after the test

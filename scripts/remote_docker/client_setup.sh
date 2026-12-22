@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run on the GPU machine that cannot run Docker itself (Kaggle, Colab, ...).
+# Run on the GPU machine that cannot run Docker itself.
 # Makes `docker` talk to the Docker daemon of another machine over SSH (through Tailscale if given).
 #
 # Inputs (environment variables):
@@ -68,7 +68,7 @@ if match:
 PY
 if ! ssh-keygen -y -f "$KEY" >/dev/null 2>&1; then
   echo "error: the SSH private key is not valid. Store it base64-encoded instead:" >&2
-  echo "  on your machine: base64 -w0 ~/forge_kaggle   -> secret FORGE_SSH_KEY_B64" >&2
+  echo "  on your machine: base64 -w0 ~/forge_docker   -> FORGE_SSH_KEY_B64" >&2
   exit 1
 fi
 

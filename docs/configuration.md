@@ -57,7 +57,7 @@ run that is already in progress.
 | `image_entrypoint` | `keep` | Keep the image's `ENTRYPOINT` (Harbor behaviour: it may start the task's services or MCP server) and pass the keep-alive as its command. `override` replaces it with a plain shell. |
 | `task_gpus` | `null` | GPU devices task containers may use (`["0", "1"]`); tasks with `[environment].gpus` get whole devices, one container per device. `null`: every GPU `nvidia-smi` shows on this machine (none when `docker_host` is set: then `--gpus N` is passed as is); `[]`: none. |
 | `docker_bin` | `docker` | Docker CLI to call (`podman` works for most tasks). |
-| `docker_host` | `null` | Run the containers on another machine, e.g. `ssh://forge-docker` (sets `DOCKER_HOST`). Used for Kaggle / Colab, see [kaggle.md](kaggle.md). |
+| `docker_host` | `null` | Run the containers on another machine, e.g. `ssh://forge-docker` (sets `DOCKER_HOST`). For a GPU machine that cannot run Docker, see [remote-docker.md](remote-docker.md). |
 
 ## validation
 

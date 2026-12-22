@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run on the machine that will run the task containers (for example your Ubuntu laptop).
-# It needs: Docker, an SSH server, and (to be reachable from Kaggle / Colab) Tailscale.
+# It needs: Docker, an SSH server, and (to be reachable from a remote GPU machine) Tailscale or another VPN.
 #
 #   bash host_setup.sh "<public key printed by client_setup.sh>"      # or: bash host_setup.sh
 #

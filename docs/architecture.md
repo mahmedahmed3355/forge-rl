@@ -86,3 +86,15 @@ GPU stages run in their own subprocess (`python -m forge_rl.stages`), so the eva
 trainer and the GRPO trainer never share GPU memory. With several GPUs the train stage is started with
 `accelerate launch`. Every stage writes its status to `runs/<run>/state.json`; `forge resume` skips
 finished stages and GRPO resumes from its last checkpoint.
+
+## Code layout
+
+| layer | where | does |
+|---|---|---|
+| command line | `forge_rl/cli/` (`project`, `tasks`, `agent`, `runs`, `traj`) | parses options, prints; no logic |
+| services | `forge_rl/services.py` | what commands share: find tasks, open runs, pick the trained model, pick the policy (endpoint, teacher, run, local) |
+| library | `tasks/`, `env/`, `agent/`, `reward.py`, `eval/`, `train/`, `replay/`, `pipeline.py` | the work; usable from Python without the CLI |
+| report | `report/collect.py` → `report/html.py`, `report/markdown.py` | gathers a run's data once, then only renders |
+
+A new command goes in the CLI module of its group and calls a service or the library; anything two
+commands need goes in `services.py`, which raises `ServiceError` with a message for the user.

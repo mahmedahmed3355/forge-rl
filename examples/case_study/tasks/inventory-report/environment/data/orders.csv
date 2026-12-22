@@ -1,0 +1,22 @@
+order_id,customer,item,quantity,unit_price
+1,Acme,widget,4,19.99
+2,"Globex, Inc.",gadget,2,45.50
+3,Initech,widget,1,19.99
+4,Acme,"cable, 2m",10,3.15
+5,Umbrella,sprocket,7,12.05
+6,"Globex, Inc.",widget,3,19.99
+7,Hooli,gizmo,1,99.95
+8,Initech,gadget,2,45.50
+9,Acme,sprocket,5,12.05
+10,Umbrella,"cable, 2m",4,3.15
+11,Hooli,widget,2,19.99
+12,Vandelay,gizmo,1,99.95
+13,Acme,gadget,1,45.50
+14,Initech,"cable, 2m",6,3.15
+15,Vandelay,widget,5,19.99
+16,Hooli,sprocket,3,12.05
+17,Umbrella,gadget,1,45.50
+18,Acme,gizmo,1,99.95
+19,"Globex, Inc.",sprocket,2,12.05
+20,Initech,widget,2,19.99
+21,Vandelay,"cable, 2m",8,3.15

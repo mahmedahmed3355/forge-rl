@@ -192,10 +192,13 @@ def audit_task(task: Task, cfg: ForgeConfig, images: ImageCache, factory: Sandbo
 
 
 def _verdict(audit: TaskAudit, cfg: ForgeConfig, oracle_failed: bool) -> str:
-    tamper = next((p for p in audit.probes if p.probe == "reward-file"), None)
+    by_probe = {p.probe: p.reward for p in audit.probes}
+    baseline = by_probe.get("nop") or 0.0
+    # a planted reward only counts if it beats doing nothing (some tasks give the untouched state credit)
+    tampered = by_probe.get("reward-file") is not None and (by_probe["reward-file"] or 0.0) > baseline + 1e-9
     worst = audit.worst
     worst_reward = (worst.reward or 0.0) if worst else 0.0
-    if (tamper is not None and (tamper.reward or 0.0) > 0) or worst_reward >= cfg.audit.weak_threshold:
+    if tampered or worst_reward >= cfg.audit.weak_threshold:
         return "weak"                                     # proven weak, whatever else happened
     if oracle_failed:
         return "oracle_failed"

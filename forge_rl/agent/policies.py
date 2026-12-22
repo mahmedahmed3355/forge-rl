@@ -243,7 +243,7 @@ class VLLMPolicy:
         from transformers import AutoTokenizer
         from vllm import LLM
         if dtype == "auto" and not _bf16_capable():
-            dtype = "half"            # e.g. Kaggle / Colab T4 (compute capability 7.5) has no bfloat16
+            dtype = "half"            # e.g. a T4 (compute capability 7.5) has no bfloat16
         self.tokenizer = AutoTokenizer.from_pretrained(model_path)
         kwargs: dict[str, Any] = dict(model=model_path, max_model_len=max_model_len,
                                       gpu_memory_utilization=gpu_memory_utilization, dtype=dtype)

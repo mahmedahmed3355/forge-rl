@@ -1,0 +1,22 @@
+[task]
+name = "case-study/inventory-report"
+description = "Fix four bugs across a small Python package so its sales report matches the spec."
+keywords = ["python", "debugging", "csv", "decimal"]
+
+[metadata]
+category = "debugging"
+difficulty = "medium"
+
+[agent]
+user = "1000"
+timeout_sec = 900.0
+
+[verifier]
+timeout_sec = 120.0
+user = "root"
+
+[environment]
+cpus = 1
+memory_mb = 1024
+network_mode = "no-network"
+workdir = "/app"

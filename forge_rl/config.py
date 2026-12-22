@@ -71,7 +71,7 @@ class SandboxConfig:
     backend: str = "docker"
     docker_bin: str = "docker"
     # Run the task containers on another machine: any DOCKER_HOST value, e.g. "ssh://me@100.64.0.5"
-    # (Kaggle / Colab, where Docker cannot run, train on the GPU and use a remote Docker host).
+    # (a GPU machine that cannot run Docker uses a remote Docker host; see docs/remote-docker.md).
     docker_host: str | None = None
     max_concurrency: int = 8           # containers running at the same time
     default_cpus: float = 2.0

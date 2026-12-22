@@ -67,7 +67,7 @@ docker info
 nvidia-smi
 ```
 
-Without a GPU, you can still prepare the project and validate tasks where Docker is available, but model execution and training stages require a suitable GPU environment. See the [Cloud guide](cloud.md) and [Kaggle guide](kaggle.md) for documented runtime options.
+Without a GPU, you can still prepare the project and validate tasks where Docker is available, but model execution and training stages require a suitable GPU environment. See the [Cloud guide](cloud.md) and [remote Docker guide](remote-docker.md) for documented runtime options.
 
 ## 3. Install forge-rl
 
@@ -456,4 +456,4 @@ These are different levels of validation. The presence of Accelerate or vLLM con
 - [Harbor compatibility](harbor-compatibility.md)
 - [Experiments](experiments.md)
 - [Trajectory Store](replay.md)
-- [Cloud](cloud.md) · [Kaggle](kaggle.md)
+- [Cloud](cloud.md) · [Remote Docker](remote-docker.md)

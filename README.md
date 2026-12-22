@@ -1,9 +1,24 @@
 # forge-rl
 
-**Train terminal agents with reinforcement learning on your own tasks.**
+**A Harbor-compatible environment, task-audit and RL workbench for terminal agents. Training runs on
+Hugging Face TRL.**
 
-You put [Harbor](https://harborframework.com) / Terminal-Bench 2.x tasks in two folders, `tasks/train` and
-`tasks/test`. forge-rl does the rest:
+You have terminal tasks ([Harbor](https://harborframework.com) / Terminal-Bench 2.x format) and a model or an
+agent. forge-rl tells you whether your tasks can be trusted as a reward, runs your agent on them in isolated
+containers, trains it with TRL (SFT, DPO, multi-turn GRPO) and shows you what changed, with evidence.
+
+| layer | what forge-rl does | commands |
+|---|---|---|
+| **Trust the tasks** | prove each task is gradeable, try to pass it *without* solving it, detect tampering with the grader | `forge validate`, `forge audit`, integrity checks |
+| **Run the agent** | your agent (prompt, tools, MCP, context policy) in a container per episode, the same harness for evaluation and training | `forge try`, `forge eval`, Agent API |
+| **Learn and measure** | TRL SFT / DPO / GRPO with curriculum, every attempt stored, reports with confidence intervals and failure analysis | `forge run`, `forge learn`, `forge failures` |
+
+**What it is not:** a distributed RL engine. Training throughput across many GPUs and nodes is what TRL,
+veRL, OpenRLHF and SkyRL are built for; forge-rl uses TRL for the optimisation and focuses on the parts those
+leave to you: tasks and rewards you can trust, the agent harness, and evidence of what training did. See the
+[case study](docs/case-study.md) for real outputs.
+
+`forge run` puts the pieces together, from two folders of tasks, `tasks/train` and `tasks/test`:
 
 ```text
 forge run
@@ -311,7 +326,7 @@ group size, KL, tools), run several configurations and line them up with `forge 
 * [Bring your own agent](docs/agents.md) · [Configuration](docs/configuration.md) · [Python API](docs/python-api.md)
 * [Architecture](docs/architecture.md) · [Experiments](docs/experiments.md)
 * [Trajectory store & replay](docs/replay.md)
-* [Google Cloud / AWS](docs/cloud.md) · [Kaggle](docs/kaggle.md) · [Publishing](docs/publishing.md)
+* [Google Cloud / AWS](docs/cloud.md) · [Remote Docker host](docs/remote-docker.md) · [Publishing](docs/publishing.md)
 * [Arabic quick guide](docs/GUIDE_AR.md) · [Arabic hands-on tutorial](docs/TUTORIAL_AR.md) · [English hands-on tutorial](docs/TUTORIAL_EN.md)
 
 ## Development
@@ -327,20 +342,18 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Status and roadmap
 
-forge-rl 0.3 supports single-container Linux tasks in shared and separate verifier modes. The training
-stack is tested end to end on CPU with a tiny model in CI; large-scale GPU runs are the next milestone.
+forge-rl 0.3 supports single-container Linux tasks (shared and separate verifiers, healthchecks, task MCP
+servers, GPUs for task containers). The training stack is tested end to end on CPU with a tiny model in CI;
+**no large GPU training run has been published yet**: that is the next milestone.
 
-Planned:
+Next, in this order:
 
-* **Black-box agents**: train agents with their own loop (CLI agents) through a token-recording,
-  OpenAI-compatible proxy in front of `vllm serve`; automatic vLLM server mode on 2+ GPUs.
-* Replay of stored trajectories inside GRPO with off-policy correction; GPUs inside task containers
-  (CUDA tasks); asynchronous GRPO.
-* **forge-rl engineering benchmark**: held-out task suites for Linux & systems, backend debugging,
-  MLOps / infrastructure and CUDA / GPU engineering, with published baselines.
-* Harbor docker-compose environments, multi-step tasks and task MCP servers.
-* Remote sandboxes (Modal, Daytona, E2B) so containers can run away from the training GPUs.
-* Multi-GPU and multi-node training tests.
+1. A first real GPU run (Qwen3, single GPU) with the report published here.
+2. Scaling through TRL rather than around it: vLLM in server mode on its own GPU, asynchronous GRPO, FSDP /
+   DeepSpeed configs, FlashAttention when available.
+3. Black-box agents (their own loop) through a token-recording, OpenAI-compatible proxy.
+4. Replay of stored trajectories inside GRPO with off-policy correction.
+5. Harbor docker-compose environments and an egress proxy for `allowlist` networks.
 
 Containers give isolation, not a hardened security boundary: only run task packages you trust.
 

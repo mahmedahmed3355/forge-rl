@@ -67,7 +67,7 @@ docker info
 nvidia-smi
 ```
 
-إذا لم يتوفر GPU، يمكنك تنفيذ بعض خطوات إعداد المشروع وفحص المهام التي تحتاج Docker، لكن مراحل تشغيل الموديل والتدريب تحتاج بيئة GPU مناسبة. راجع [دليل السحابة](cloud.md) و[دليل Kaggle](kaggle.md) لخيارات التشغيل الموثقة في المشروع.
+إذا لم يتوفر GPU، يمكنك تنفيذ بعض خطوات إعداد المشروع وفحص المهام التي تحتاج Docker، لكن مراحل تشغيل الموديل والتدريب تحتاج بيئة GPU مناسبة. راجع [دليل السحابة](cloud.md) و[دليل Docker البعيد](remote-docker.md) لخيارات التشغيل الموثقة في المشروع.
 
 ## 3. تثبيت forge-rl
 
@@ -455,4 +455,4 @@ forge serve
 - [Harbor compatibility](harbor-compatibility.md)
 - [Experiments](experiments.md)
 - [Trajectory store](replay.md)
-- [Cloud](cloud.md) · [Kaggle](kaggle.md)
+- [Cloud](cloud.md) · [Remote Docker](remote-docker.md)
