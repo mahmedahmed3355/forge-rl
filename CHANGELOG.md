@@ -7,6 +7,15 @@
   remote Docker host guide replaces it.
 
 ### Added
+* **Milestones** (`[metadata] forge_milestones`): one score per milestone in `reward.json`, combined by
+  `reward.milestones` (`mean`, `gated` or `all`); `forge validate` checks every milestone for the reference
+  and for doing nothing, `forge audit` judges each milestone, and eval summaries and the run report show
+  pass rates per milestone. See `docs/milestones.md`.
+* `forge tasks variants`: training variants that start at a later milestone, built by running the
+  earlier solution steps (`solution/steps/NN-<milestone>.sh`) in the image; never from test tasks.
+* **Compositional splits** (`forge_tier`, `forge_domains`): `forge validate` and `forge tasks stats` flag
+  test tasks whose domain combination is in training or whose domains are not; eval summaries and the run
+  report show results by tier and by combination, marking combinations training never saw.
 * **Agent API** (`forge_rl.agents.Agent`): bring your own agent (instructions, task framing, tools, turn
   budget) with `agent.type: module:Class` or an installed plugin name. The same agent drives evaluation,
   warm-up data, GRPO prompts and TRL's `max_tool_calling_iterations`.
@@ -75,6 +84,10 @@
   collect, HTML and Markdown. Commands, options and output are unchanged.
 * The `disables_tooling` hacking rule matches whole words (`amount` no longer looks like `mount`).
 * `forge audit` counts a planted reward file only when it scores more than doing nothing.
+* `forge audit` reads file paths relative to the task's working directory (`deploy/start.sh`) as well as
+  absolute ones, and no longer mistakes parts of URLs for paths.
+* `forge tasks pull --split auto` refuses tasks that declare their split (forge_domains / forge_milestones).
+* The README and guides install from GitHub until the package is on PyPI.
 * `collapse_repeats` never hides information: identical lines still collapse; lines that differ only in
   numbers are folded only in runs of 10+, keep their first and last 3 lines, and never when any line looks
   like a diagnostic (error, failure, assertion, warning, diff). Carriage-return progress bars keep their

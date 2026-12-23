@@ -47,9 +47,8 @@ More detail: [docs/architecture.md](docs/architecture.md).
 ## Quick start
 
 ```bash
-pip install "terminal-forge-rl[train,vllm]"
-# or the latest code from GitHub:
 pip install "terminal-forge-rl[train,vllm] @ git+https://github.com/mahmedahmed3355/forge-rl"
+# not on PyPI yet; once it is: pip install "terminal-forge-rl[train,vllm]"
 
 forge init my-agent --examples     # project with 3 training + 2 test example tasks
 cd my-agent
@@ -322,7 +321,7 @@ group size, KL, tools), run several configurations and line them up with `forge 
 
 ## Documentation
 
-* [Writing tasks](docs/tasks.md) · [Harbor compatibility](docs/harbor-compatibility.md)
+* [Writing tasks](docs/tasks.md) · [Milestones, variants and splits](docs/milestones.md) · [Harbor compatibility](docs/harbor-compatibility.md)
 * [Bring your own agent](docs/agents.md) · [Configuration](docs/configuration.md) · [Python API](docs/python-api.md)
 * [Architecture](docs/architecture.md) · [Experiments](docs/experiments.md)
 * [Trajectory store & replay](docs/replay.md)

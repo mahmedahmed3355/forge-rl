@@ -1,6 +1,7 @@
 # Publishing to PyPI
 
-The package is published as **`terminal-forge-rl`** (`pip install terminal-forge-rl`); the import name
+The package will be published as **`terminal-forge-rl`** (not on PyPI yet; until then install from GitHub,
+see the README); the import name
 stays `forge_rl` and the command stays `forge`. Publishing uses PyPI *Trusted Publishing*: GitHub Actions
 proves its identity to PyPI, so no API token is stored anywhere.
 

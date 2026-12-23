@@ -154,6 +154,9 @@ def test_failures_command(tmp_path):
 def test_audit_probe_commands():
     task_text = "Write the total to /app/total.txt and a report to /app/out/report.json; see /tests/x.py."
     assert mentioned_paths(task_text) == ["/app/total.txt", "/app/out/report.json"]
+    relative = "Fix `deploy/start.sh` per docs/SPEC.md (see https://x.io/a/b.html), not notes.txt, e.g. /app/total.txt."
+    assert mentioned_paths(relative) == ["/app/total.txt"]                      # no workdir: absolute only
+    assert mentioned_paths(relative, "/app") == ["/app/deploy/start.sh", "/app/docs/SPEC.md", "/app/total.txt"]
 
     class T:
         instruction = task_text

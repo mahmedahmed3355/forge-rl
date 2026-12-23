@@ -235,6 +235,7 @@ def collect(run_dir: Path) -> dict[str, Any]:
         "unseen_categories": sorted(c for c in ((baseline or {}).get("by_category") or {})
                                     if train_categories and c not in train_categories),
     }
+    data["structure"] = _structure(baseline, final)
     data["trajectory_store"] = _store_summary(run_dir, state.get("name") or run_dir.name)
     data["program_shift"] = _program_shift(baseline, final) if baseline and final else []
     data["failures"] = _failures(run_dir)
@@ -242,6 +243,43 @@ def collect(run_dir: Path) -> dict[str, Any]:
         data["example"] = _example(run_dir, data["comparison"]["newly_solved"][0])
     data["insights"] = _insights(data)
     return data
+
+
+def _structure(baseline: dict[str, Any] | None, final: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Base vs trained by tier, by domain combination (seen in training or not) and by milestone, for
+    benchmarks that declare them (CrossStack-style metadata)."""
+    evals = {label: e for label, e in (("base", baseline), ("trained", final)) if e}
+    if not any(e.get("by_tier") or e.get("by_combination") or e.get("milestone_progress") is not None
+               for e in evals.values()):
+        return None
+
+    def rows(key: str) -> list[dict[str, Any]]:
+        names = sorted({n for e in evals.values() for n in (e.get(key) or {})})
+        out = []
+        for name in names:
+            row: dict[str, Any] = {"name": name}
+            for label, e in evals.items():
+                entry = (e.get(key) or {}).get(name)
+                row[label] = entry["pass@1"] if entry else None
+                row["tasks"] = (entry or {}).get("tasks", row.get("tasks"))
+                if entry and "seen_in_train" in entry:
+                    row["seen_in_train"] = entry["seen_in_train"]
+            out.append(row)
+        return out
+
+    milestones = []
+    task_ids = sorted({t for e in evals.values() for t, r in (e.get("per_task") or {}).items() if r.get("milestones")})
+    for task_id in task_ids:
+        names = next(list(e["per_task"][task_id]["milestones"]) for e in evals.values()
+                     if task_id in (e.get("per_task") or {}) and e["per_task"][task_id].get("milestones"))
+        for name in names:
+            row = {"task": task_id, "milestone": name}
+            for label, e in evals.items():
+                row[label] = ((e.get("per_task") or {}).get(task_id, {}).get("milestones") or {}).get(name)
+            milestones.append(row)
+    return {"by_tier": rows("by_tier"), "by_combination": rows("by_combination"),
+            "composition": rows("composition"), "milestones": milestones,
+            "progress": {label: e.get("milestone_progress") for label, e in evals.items()}}
 
 
 def _latency(rollouts: list[dict[str, Any]]) -> dict[str, float] | None:

@@ -72,6 +72,32 @@ def parse_reward(json_text: str | None, txt_text: str | None) -> tuple[float | N
     return None, {}, "verifier wrote no reward file (/logs/verifier/reward.txt or reward.json)"
 
 
+MILESTONE_MODES = ("mean", "gated", "all")
+
+
+def combine_milestones(values: dict[str, float], milestones: tuple[str, ...] | list[str], mode: str) -> float:
+    """One reward from per-milestone scores (a missing milestone counts 0).
+
+    mean:  the share of milestones passed (Harbor's rule for a reward.json without a "reward" key);
+    gated: the share of milestones passed in order from the first, so a later milestone counts only when
+           every earlier one passed (MettleBench's prefix progress);
+    all:   1 only when every milestone passed.
+    """
+    scores = [min(1.0, max(0.0, float(values.get(m, 0.0)))) for m in milestones]
+    if not scores:
+        return 0.0
+    if mode == "gated":
+        done = 0
+        for score in scores:
+            if score < 1.0 - 1e-9:
+                break
+            done += 1
+        return done / len(scores)
+    if mode == "all":
+        return 1.0 if all(score >= 1.0 - 1e-9 for score in scores) else 0.0
+    return sum(scores) / len(scores)
+
+
 SandboxFactory = Callable[[Task, str, ForgeConfig], Any]
 
 
@@ -184,6 +210,8 @@ class TaskRuntime:
                        started: float, strays: int = 0,
                        integrity: list[dict[str, str]] | None = None) -> VerifyResult:
         raw, values, error = parse_reward(json_text, txt_text)
+        if raw is not None and self.task.milestones and "reward" not in values:
+            raw = combine_milestones(values, self.task.milestones, self.cfg.reward.milestones)
         if result.timed_out:
             error = f"verifier timed out after {int(self.task.verifier_timeout_sec)}s" + (
                 f" ({error})" if raw is None else "")

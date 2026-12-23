@@ -31,7 +31,7 @@ from .model import Task
 
 PASS, FAIL, WARN, SKIP = "pass", "fail", "warn", "skip"
 VALID, INVALID, UNVERIFIED = "valid", "invalid", "unverified"
-CHECK_VERSION = 2          # 2: image entrypoints kept, healthchecks, per-phase network
+CHECK_VERSION = 3          # 3: milestones; 2: image entrypoints kept, healthchecks, per-phase network
 
 
 @dataclass
@@ -135,6 +135,7 @@ def static_checks(task: Task) -> list[Check]:
             checks.append(Check("structure", WARN, "no file in tests/ mentions /logs/verifier/reward.*"))
     if not task.has_solution:
         checks.append(Check("oracle", WARN, "solution/solve.sh is missing: the grader cannot be verified"))
+    checks += milestone_checks(task)
     if task.dockerfile_dir is not None:
         dockerfile = (task.dockerfile_dir / "Dockerfile").read_text(encoding="utf-8", errors="replace")
         if _LEAK.search(dockerfile):
@@ -153,6 +154,43 @@ def static_checks(task: Task) -> list[Check]:
     if not checks or all(c.status != FAIL for c in checks):
         checks.insert(0, Check("structure", PASS, "Harbor task layout"))
     return checks
+
+
+def milestone_checks(task: Task) -> list[Check]:
+    """The CrossStack-style [metadata] fields, when a task uses them."""
+    meta, checks = task.metadata, []
+    if "forge_milestones" in meta:
+        raw = meta["forge_milestones"]
+        if not task.milestones:
+            checks.append(Check("milestones", FAIL, "forge_milestones must be a non-empty list of names"))
+        elif len(set(raw)) != len(raw):
+            checks.append(Check("milestones", FAIL, "forge_milestones has duplicates"))
+    if "forge_start_milestone" in meta and task.start_milestone is None:
+        checks.append(Check("milestones", FAIL, f"forge_start_milestone {meta['forge_start_milestone']!r} is not "
+                                                "one of forge_milestones"))
+    if "forge_tier" in meta and task.tier not in (1, 2, 3):
+        checks.append(Check("metadata", WARN, "forge_tier should be 1, 2 or 3"))
+    if "forge_domains" in meta and not task.domains:
+        checks.append(Check("metadata", WARN, "forge_domains should be a non-empty list of names"))
+    return checks
+
+
+def _nop_milestone_check(task: Task, values: dict[str, float]) -> Check:
+    """Doing nothing must pass no milestone, except those a training variant starts with."""
+    done = set(task.done_milestones)
+    missing = [m for m in task.done_milestones if values.get(m, 0.0) < 1.0 - 1e-9]
+    leaked = [m for m in task.milestones if m not in done and values.get(m, 0.0) > 0]
+    if missing:
+        return Check("nop", FAIL, f"this variant starts at {task.start_milestone}, but the untouched image does "
+                                  f"not pass {', '.join(missing)}: a solution step did not finish its milestone")
+    if leaked and len(leaked) == len(task.milestones) - len(done):
+        return Check("nop", FAIL, "tests pass every milestone without the agent doing anything")
+    if leaked:
+        return Check("nop", WARN, f"doing nothing already passes milestone(s) {', '.join(leaked)}")
+    if done:
+        return Check("nop", PASS, f"doing nothing passes only the milestones this variant starts with "
+                                  f"({', '.join(task.done_milestones)})")
+    return Check("nop", PASS, "doing nothing scores 0 on every milestone")
 
 
 def environment_checks(task: Task, cfg: ForgeConfig, gpus_available: int | None) -> list[Check]:
@@ -260,6 +298,9 @@ def dynamic_checks(task: Task, cfg: ForgeConfig, images: ImageCache,
                 took = time.monotonic() - started
                 oracle_time = max(oracle_time or 0.0, took)
                 oracle_rewards.append(result.reward)
+                absent = [m for m in task.milestones if m not in result.rewards]
+                if task.milestones and not result.error and "reward" not in result.rewards and absent:
+                    details.append(f"run {run + 1}: reward.json has no score for milestone(s) {', '.join(absent)}")
                 if result.error:
                     details.append(f"run {run + 1}: {result.error}")
                 elif solve.exit_code != 0:
@@ -291,7 +332,9 @@ def dynamic_checks(task: Task, cfg: ForgeConfig, images: ImageCache,
             nop_reward = result.reward
             if result.error and "no reward file" not in result.error:
                 checks.append(Check("nop", WARN, f"verifier errored on an untouched environment: {result.error}"))
-            if nop_reward >= 1.0 - 1e-9:
+            if task.milestones and "reward" not in result.rewards and not result.error:
+                checks.append(_nop_milestone_check(task, result.rewards))
+            elif nop_reward >= 1.0 - 1e-9:
                 checks.append(Check("nop", FAIL, "tests pass without the agent doing anything"))
             elif nop_reward > 0:
                 checks.append(Check("nop", WARN, f"doing nothing already earns reward {nop_reward:.2f}"))
@@ -315,7 +358,8 @@ def _status(checks: list[Check], has_solution: bool) -> str:
 # ------------------------------------------------------------ cache
 def _cache_key(task: Task, cfg: ForgeConfig) -> str:
     v = cfg.validation
-    return f"{CHECK_VERSION}:{task.content_hash}:{v.oracle_runs}:{int(v.check_nop)}:{cfg.sandbox.network}"
+    return (f"{CHECK_VERSION}:{task.content_hash}:{v.oracle_runs}:{int(v.check_nop)}:{cfg.sandbox.network}:"
+            f"{cfg.reward.milestones}")
 
 
 def _load_cache(path: Path) -> dict[str, Any]:

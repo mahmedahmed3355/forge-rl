@@ -77,6 +77,42 @@ class Task:
     # unsupported features are recorded, not silently ignored
     unsupported: tuple[str, ...] = ()
 
+    # CrossStack-style metadata (all optional; Harbor ignores [metadata]):
+    #   forge_tier = 2, forge_domains = ["backend", "cache"], forge_milestones = ["api", "cache", "deploy"]
+    # A training variant made by `forge tasks variants` also has forge_variant_of and forge_start_milestone.
+    @property
+    def milestones(self) -> tuple[str, ...]:
+        """Milestones in dependency order: the keys the verifier writes to reward.json, 0 or 1 each."""
+        value = self.metadata.get("forge_milestones")
+        if isinstance(value, list) and value and all(isinstance(m, str) and m for m in value):
+            return tuple(value)
+        return ()
+
+    @property
+    def tier(self) -> int | None:
+        value = self.metadata.get("forge_tier")
+        return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+    @property
+    def domains(self) -> tuple[str, ...]:
+        """The task's domains, sorted: two tasks with the same tuple combine the same domains."""
+        value = self.metadata.get("forge_domains")
+        if isinstance(value, list) and all(isinstance(d, str) and d for d in value):
+            return tuple(sorted(set(value)))
+        return ()
+
+    @property
+    def start_milestone(self) -> str | None:
+        """The milestone a training variant starts at (the ones before it are already done)."""
+        value = self.metadata.get("forge_start_milestone")
+        return value if isinstance(value, str) and value in self.milestones else None
+
+    @property
+    def done_milestones(self) -> tuple[str, ...]:
+        """Milestones already complete when the agent starts (non-empty only for a variant)."""
+        start = self.start_milestone
+        return self.milestones[:self.milestones.index(start)] if start else ()
+
     @property
     def tests_dir(self) -> Path:
         return self.path / "tests"

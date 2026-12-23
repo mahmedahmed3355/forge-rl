@@ -188,6 +188,9 @@ class RewardConfig:
     # Shared verifier: ask Docker which files the agent changed and zero the reward for tampering with the
     # grader's tools (fake pytest/bash, sitecustomize.py, /conftest.py, ld.so.preload...). See env/integrity.py.
     integrity_check: bool = True
+    # Tasks that declare [metadata] forge_milestones and write one score per milestone to reward.json:
+    # mean (share passed), gated (share passed in order from the first) or all (1 only when all pass).
+    milestones: str = "mean"
 
 
 @dataclass
@@ -404,6 +407,8 @@ def _check(cfg: ForgeConfig) -> None:
         raise ConfigError("train.curriculum must be uniform or learnability")
     if cfg.eval.backend not in ("auto", "vllm", "hf", "openai"):
         raise ConfigError("eval.backend must be auto, vllm, hf or openai")
+    if cfg.reward.milestones not in ("mean", "gated", "all"):
+        raise ConfigError("reward.milestones must be mean, gated or all")
 
 
 # --------------------------------------------------------------- hardware

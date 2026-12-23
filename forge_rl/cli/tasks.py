@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any, Optional
 
 import typer
@@ -42,7 +43,7 @@ def validate(project: str = ProjectOpt, overrides: Optional[list[str]] = SetOpt,
     colors = {"valid": "green", "invalid": "red", "unverified": "yellow"}
     for item in sorted(report.tasks, key=lambda t: (t.split, t.status != "invalid", t.task_id)):
         oracle = ",".join(f"{r:g}" for r in item.oracle_rewards) or "-"
-        nop = "-" if item.nop_reward is None else f"{item.nop_reward:g}"
+        nop = "-" if item.nop_reward is None else f"{round(item.nop_reward, 2):g}"
         notes = "; ".join(item.reasons or item.warnings)[:200] + (" (cached)" if item.cached else "")
         table.add_row(item.split, item.task_id, f"[{colors[item.status]}]{item.status}[/]", oracle, nop, notes)
     console.print(table)
@@ -52,6 +53,10 @@ def validate(project: str = ProjectOpt, overrides: Optional[list[str]] = SetOpt,
     console.print("  ".join(f"{s}: {c['valid']} valid, {c['invalid']} invalid, {c['unverified']} unverified"
                             for s, c in counts.items()))
     console.print(f"[dim]full report: {out}[/]")
+    from ..services import load_tasks
+    from ..tasks.splits import split_issues
+    for issue in split_issues(load_tasks(cfg, "train"), load_tasks(cfg, "test")):
+        console.print(f"[yellow]split:[/] {issue}")
     if any(t.status == "invalid" for t in report.tasks) or report.load_errors:
         raise typer.Exit(1)
 
@@ -192,6 +197,46 @@ def tasks_pull(source: str = typer.Argument(..., help="A folder or a git URL wit
                       "you will report results on)")
 
 
+@tasks_app.command("variants")
+def tasks_variants(task: Optional[list[str]] = typer.Option(None, "--task", "-t",
+                                                           help="Only this training task (repeatable)."),
+                   project: str = ProjectOpt,
+                   out: Optional[str] = typer.Option(None, help="Where to write them (default: tasks/train)."),
+                   overwrite: bool = typer.Option(False, help="Rewrite variants that already exist."),
+                   dry_run: bool = typer.Option(False, "--dry-run", help="Show what would be written.")):
+    """Make training variants that start at a later milestone, from solution/steps/ (one per milestone)."""
+    from ..services import load_tasks
+    from ..tasks.tools import TaskToolError
+    from ..tasks.variants import SEPARATOR, make_variants
+    cfg = get_cfg(project)
+    with user_errors():
+        tasks = load_tasks(cfg, "train", task)
+    if task:
+        missing = sorted(set(task) - {t.id for t in tasks})
+        if missing:
+            fail(f"not training tasks here: {', '.join(missing)} (variants are never made from test tasks)")
+    sources = [t for t in tasks if len(t.milestones) > 1 and SEPARATOR not in t.path.name
+               and not t.metadata.get("forge_variant_of")]
+    if not sources:
+        fail("no training task declares two or more forge_milestones with solution/steps/")
+    target = Path(out).expanduser() if out else cfg.train_dir
+    verb, made = ("would write" if dry_run else "wrote"), 0
+    for source in sources:
+        try:
+            result = make_variants(source, target, overwrite=overwrite, dry_run=dry_run)
+        except TaskToolError as exc:
+            console.print(f"[red]skipped[/] {exc}")
+            continue
+        made += len(result.created)
+        for name in result.created:
+            console.print(f"{verb} {target / name}")
+        for name in result.skipped:
+            console.print(f"[yellow]exists[/] {name} (use --overwrite after changing {source.id})")
+    if made and not dry_run:
+        console.print("next: forge validate (each variant must pass its earlier milestones untouched). Variants "
+                      "are generated: keep them out of git, e.g. 'tasks/train/*@*/' in .gitignore")
+
+
 @tasks_app.command("stats")
 def tasks_stats(project: str = ProjectOpt, as_json: bool = typer.Option(False, "--json")):
     """How many tasks per split, category, difficulty and validation status."""
@@ -211,9 +256,12 @@ def tasks_stats(project: str = ProjectOpt, as_json: bool = typer.Option(False, "
         return "-" if value is None else str(value)
 
     for key in ("tasks", "unreadable", "categories", "difficulty", "validation", "network", "needs_gpu",
-                "separate_verifier", "agent_timeout_sec_median"):
+                "separate_verifier", "agent_timeout_sec_median", "tiers", "domain_combinations",
+                "with_milestones", "variants"):
         table.add_row(key.replace("_", " "), fmt(stats["train"][key]), fmt(stats["test"][key]))
     console.print(table)
+    for issue in stats["split_issues"]:
+        console.print(f"[yellow]split:[/] {issue}")
     if stats["test_only_categories"]:
         console.print(f"[yellow]test categories with no training task:[/] {', '.join(stats['test_only_categories'])} "
                       "(fine for measuring transfer; the report marks them as unseen)")

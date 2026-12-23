@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import random
 from collections import Counter, defaultdict
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from math import comb
 from statistics import mean
 from typing import Any
@@ -36,6 +36,57 @@ def per_task(trajectories: Iterable[Trajectory]) -> dict[str, dict[str, Any]]:
             "terminations": dict(Counter(t.termination for t in items)),
         }
     return table
+
+
+def milestone_scores(t: Trajectory, milestones: tuple[str, ...] | list[str]) -> dict[str, float]:
+    """Per-milestone scores of one episode; all 0 when the reward policy zeroed it (tampering)."""
+    if t.penalty > 0 or (t.verifier_reward > 0 and t.reward == 0):
+        return dict.fromkeys(milestones, 0.0)
+    values = t.verify.get("rewards") or {}
+    return {m: min(1.0, max(0.0, float(values.get(m, 0.0)))) for m in milestones}
+
+
+def structure(trajectories: list[Trajectory], tasks: list[Any], train: list[Any]) -> dict[str, Any]:
+    """Results by tier, by combination of domains (seen in training or not) and by milestone, for tasks
+    that declare forge_tier / forge_domains / forge_milestones. Empty when none does."""
+    info = {t.id: t for t in tasks}
+    rows = per_task(trajectories)
+    if not any(info[i].tier or info[i].domains or info[i].milestones for i in rows if i in info):
+        return {}
+    combos_in_train = {t.domains for t in train if t.domains}
+
+    def group(key: Callable[[Any], Any]) -> dict[str, dict[str, Any]]:
+        grouped: dict[Any, list[dict[str, Any]]] = defaultdict(list)
+        for task_id, row in rows.items():
+            task = info.get(task_id)
+            value = key(task) if task is not None else None
+            if value not in (None, "", ()):
+                grouped[value].append(row)
+        return {str(k): {"tasks": len(v), "pass@1": mean(r["pass_rate"] for r in v),
+                         "mean_reward": mean(r["mean_reward"] for r in v)} for k, v in sorted(grouped.items())}
+
+    by_combination = group(lambda t: " + ".join(t.domains))
+    for name, entry in by_combination.items():
+        entry["seen_in_train"] = tuple(name.split(" + ")) in combos_in_train
+    composition = group(lambda t: (None if not t.domains or len(t.domains) < 2 else
+                                   "seen" if t.domains in combos_in_train else "unseen"))
+    out: dict[str, Any] = {"by_tier": group(lambda t: t.tier), "by_combination": by_combination,
+                           "composition": composition}
+    progress = []
+    for task_id, row in rows.items():
+        task = info.get(task_id)
+        if task is None or not task.milestones:
+            continue
+        episodes = [t for t in trajectories if t.task_id == task_id]
+        scores = [milestone_scores(t, task.milestones) for t in episodes]
+        row["milestones"] = {m: mean(s[m] for s in scores) for m in task.milestones}
+        open_milestones = [m for m in task.milestones if m not in task.done_milestones]
+        for s in scores:
+            progress.append(mean(s[m] for m in open_milestones) if open_milestones else 1.0)
+    if progress:
+        out["milestone_progress"] = mean(progress)       # share of the open milestones passed per episode
+    out["per_task_milestones"] = {i: r["milestones"] for i, r in rows.items() if "milestones" in r}
+    return out
 
 
 def bootstrap_ci(values: list[float], samples: int = 2000, seed: int = 0, alpha: float = 0.05) -> tuple[float, float]:

@@ -244,6 +244,12 @@ def pull_tasks(source: str, tasks_root: Path, *, split: str = "auto", test_fract
             seen[name] = folder
             named.append((name, folder, task))
         named.sort(key=lambda item: item[0])
+        declared = [name for name, _, task in named if task.domains or task.milestones]
+        if split == "auto" and declared:
+            raise TaskToolError(
+                f"{len(declared)} task(s) declare forge_domains or forge_milestones (e.g. {declared[0]}): their "
+                "train/test split is part of the benchmark, and a random split would break it. Pull each split "
+                "on its own: --path tasks/train --split train, then --path tasks/test --split test")
         if limit:
             named = named[:limit]
 
@@ -320,4 +326,10 @@ def task_stats(train_dir: Path, test_dir: Path, validation_report: Path | None =
         }
     train_cats, test_cats = set(out["train"]["categories"]), set(out["test"]["categories"])
     out["test_only_categories"] = sorted(test_cats - train_cats)
+    from .splits import describe, split_issues
+    train_tasks, _ = load_split(train_dir, "train")
+    test_tasks, _ = load_split(test_dir, "test")
+    for split, tasks in (("train", train_tasks), ("test", test_tasks)):
+        out[split].update(describe(tasks))
+    out["split_issues"] = split_issues(train_tasks, test_tasks)
     return out

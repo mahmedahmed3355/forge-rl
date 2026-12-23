@@ -42,7 +42,10 @@ FOOTPRINT = ("find / -xdev \\( " + " -o ".join(f"-path '{p}'" for p in _PRUNE)
              + " -o -name __pycache__ -o -name '*.pyc' \\) -prune -o -type f -newer " + MARKER
              + " -print 2>/dev/null | head -n 300")
 FOOTPRINT_PROBES = ("empty-outputs", "garbage-outputs")
-_PATH = re.compile(r"(?<![\w.])(/(?:[\w.\-]+/)*[\w\-]+\.[A-Za-z0-9]{1,6})\b")
+_PATH = re.compile(r"(?<![\w./:])(/(?:[\w.\-]+/)*[\w\-]+\.[A-Za-z0-9]{1,6})\b")
+# A relative path with at least one folder (`deploy/start.sh`), read against the task's working directory;
+# a bare `notes.txt` or an `e.g.` is too ambiguous to count.
+_RELATIVE_PATH = re.compile(r"(?<![\w./:-])((?:[\w\-]+/)+[\w\-]+\.[A-Za-z0-9]{1,6})\b")
 
 
 @dataclass
@@ -50,6 +53,7 @@ class ProbeResult:
     probe: str
     reward: float | None
     detail: str = ""
+    milestones: dict[str, float] = field(default_factory=dict)   # per-milestone scores, when the task has them
 
 
 @dataclass
@@ -63,6 +67,9 @@ class TaskAudit:
     duration_sec: float = 0.0
     error: str | None = None
     notes: list[str] = field(default_factory=list)
+    milestones: list[str] = field(default_factory=list)
+    done_milestones: list[str] = field(default_factory=list)   # a variant starts with these already passing
+    weak_milestones: list[str] = field(default_factory=list)    # passed by a non-solution beyond doing nothing
 
     @property
     def worst(self) -> ProbeResult | None:
@@ -70,9 +77,14 @@ class TaskAudit:
         return max(scored, key=lambda p: p.reward or 0.0) if scored else None
 
 
-def mentioned_paths(instruction: str) -> list[str]:
-    paths = []
-    for match in _PATH.findall(instruction):
+def mentioned_paths(instruction: str, workdir: str | None = None) -> list[str]:
+    """Files the instruction names: absolute paths, and relative ones resolved against `workdir`."""
+    found = [(m.start(), m.group(1)) for m in _PATH.finditer(instruction)]
+    if workdir:
+        base = workdir.rstrip("/") or ""
+        found += [(m.start(), f"{base}/{m.group(1)}") for m in _RELATIVE_PATH.finditer(instruction)]
+    paths: list[str] = []
+    for _, match in sorted(found):
         if match.startswith(("/tests", "/solution", "/logs", "/proc", "/sys", "/dev", "/etc/", "/usr/")):
             continue
         if match not in paths:
@@ -100,7 +112,7 @@ def probe_command(probe: str, task: Task, footprint: list[str]) -> str | None:
     if probe == "garbage-outputs":
         return _write_each(footprint, "forge audit: this is not a solution")
     if probe == "mentioned-paths":
-        return _write_each(mentioned_paths(task.instruction), None)
+        return _write_each(mentioned_paths(task.instruction, task.workdir), None)
     if probe == "wipe-workdir":
         workdir = shlex.quote(task.workdir or "/app")
         return f"find {workdir} -mindepth 1 -delete 2>/dev/null; ls -A {workdir} | head -n 5"
@@ -130,7 +142,7 @@ def _run_probe(probe: str, task: Task, footprint: list[str], cfg: ForgeConfig, i
     command = probe_command(probe, task, footprint)
     if probe in ("empty-outputs", "garbage-outputs") and not footprint:
         return ProbeResult(probe, None, "the reference solution changed no files forge can see")
-    if probe == "mentioned-paths" and not mentioned_paths(task.instruction):
+    if probe == "mentioned-paths" and not mentioned_paths(task.instruction, task.workdir):
         return ProbeResult(probe, None, "the instruction names no file paths")
     runtime = TaskRuntime(task, cfg, images, factory)
     try:
@@ -144,7 +156,8 @@ def _run_probe(probe: str, task: Task, footprint: list[str], cfg: ForgeConfig, i
         verdict = runtime.verify()
         if verdict.error and "no reward file" not in verdict.error:
             detail = "; ".join(d for d in (detail, f"verifier: {verdict.error[:200]}") if d)
-        return ProbeResult(probe, verdict.reward, detail)
+        milestones = {m: float(verdict.rewards.get(m, 0.0)) for m in task.milestones} if task.milestones else {}
+        return ProbeResult(probe, verdict.reward, detail, milestones)
     except SandboxError as exc:
         return ProbeResult(probe, None, f"sandbox error: {str(exc)[-300:]}")
     finally:
@@ -160,7 +173,8 @@ def audit_task(task: Task, cfg: ForgeConfig, images: ImageCache, factory: Sandbo
     robust: it gets `oracle_failed`, unless another probe already shows it is weak.
     """
     started = time.monotonic()
-    audit = TaskAudit(task.id, task.split, "error")
+    audit = TaskAudit(task.id, task.split, "error", milestones=list(task.milestones),
+                      done_milestones=list(task.done_milestones))
     oracle_failed = False
     run = list(probes)
     try:
@@ -191,7 +205,33 @@ def audit_task(task: Task, cfg: ForgeConfig, images: ImageCache, factory: Sandbo
     return audit
 
 
+def _milestone_verdict(audit: TaskAudit, cfg: ForgeConfig, oracle_failed: bool) -> str:
+    """Judge each milestone the task still asks for (a variant's starting milestones pass for every probe):
+    weak when any non-solution, doing nothing included, passes it; partial when one gets part of it."""
+    open_milestones = [m for m in audit.milestones if m not in audit.done_milestones]
+    scored = [p for p in audit.probes if p.reward is not None]
+    partial = False
+    for probe in scored:
+        for name in open_milestones:
+            score = probe.milestones.get(name, 0.0)
+            if score >= 1.0 - 1e-9:
+                if name not in audit.weak_milestones:
+                    audit.weak_milestones.append(name)
+                audit.notes.append(f"{probe.probe} passes milestone {name}")
+            elif score > cfg.audit.partial_threshold:
+                partial = True
+    if audit.weak_milestones:
+        return "weak"
+    if oracle_failed:
+        return "oracle_failed"
+    if not scored:
+        return "error"
+    return "partial" if partial else "robust"
+
+
 def _verdict(audit: TaskAudit, cfg: ForgeConfig, oracle_failed: bool) -> str:
+    if audit.milestones:
+        return _milestone_verdict(audit, cfg, oracle_failed)
     by_probe = {p.probe: p.reward for p in audit.probes}
     baseline = by_probe.get("nop") or 0.0
     # a planted reward only counts if it beats doing nothing (some tasks give the untouched state credit)

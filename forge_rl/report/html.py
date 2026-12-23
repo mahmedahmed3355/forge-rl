@@ -19,6 +19,35 @@ def _pct(value: float | None) -> str:
     return "–" if value is None else f"{value:.1%}"
 
 
+def _structure_html(structure: dict[str, Any] | None) -> str:
+    """Tiers, domain combinations (seen in training or not) and milestones, base vs trained."""
+    if not structure:
+        return ""
+    labels = [k for k in ("base", "trained") if k in structure["progress"]]
+    head = "".join(f"<th>{_e(k)} pass@1</th>" for k in labels)
+    parts = []
+    if structure["by_tier"]:
+        rows = "".join(f"<tr><td>{_e(r['name'])}</td><td>{_e(r['tasks'])}</td>"
+                       + "".join(f"<td>{_pct(r.get(k))}</td>" for k in labels) + "</tr>"
+                       for r in structure["by_tier"])
+        parts.append(f"<h3>By tier</h3><table><tr><th>tier</th><th>tasks</th>{head}</tr>{rows}</table>")
+    if structure["by_combination"]:
+        rows = "".join(f"<tr><td>{_e(r['name'])}</td><td>{'yes' if r.get('seen_in_train') else 'no'}</td>"
+                       f"<td>{_e(r['tasks'])}</td>" + "".join(f"<td>{_pct(r.get(k))}</td>" for k in labels)
+                       + "</tr>" for r in structure["by_combination"])
+        parts.append("<h3>By domain combination</h3><p class='muted'>A combination never seen in training "
+                     "measures whether the agent combines skills it learned separately.</p>"
+                     f"<table><tr><th>domains</th><th>in training</th><th>tasks</th>{head}</tr>{rows}</table>")
+    if structure["milestones"]:
+        progress = ", ".join(f"{_e(k)} {_pct(structure['progress'].get(k))}" for k in labels)
+        rows = "".join(f"<tr><td>{_e(r['task'])}</td><td>{_e(r['milestone'])}</td>"
+                       + "".join(f"<td>{_pct(r.get(k))}</td>" for k in labels) + "</tr>"
+                       for r in structure["milestones"])
+        parts.append(f"<h3>Milestones</h3><p>Share of the open milestones passed per episode: {progress}.</p>"
+                     f"<table><tr><th>task</th><th>milestone</th>{head}</tr>{rows}</table>")
+    return "<section><h2>Tiers, combinations and milestones</h2>" + "".join(parts) + "</section>"
+
+
 def _md_inline(text: str) -> str:
     """Render the tiny subset of markdown used in insights (`code`)."""
     parts = text.split("`")
@@ -75,6 +104,7 @@ def render_html(data: dict[str, Any]) -> str:
             legend = ("<div class='legend'><span><i style='background:var(--series-1)'></i>Base model</span>"
                       "<span><i style='background:var(--series-2)'></i>Trained</span></div>")
             sections.append("<section><h2>Level by category</h2>" + legend + chart + "</section>")
+        sections.append(_structure_html(data.get("structure")))
 
         rows = []
         bt, ft = base["per_task"], final["per_task"]

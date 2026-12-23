@@ -26,8 +26,44 @@ def render_md(data: dict[str, Any]) -> str:
             lines += [f"| {k.replace('_', ' ')} | " + " | ".join(str(failures[label]["categories"].get(k, 0))
                                                              for label in labels) + " |" for k in kinds]
             lines.append("")
+    lines += _structure_md(data.get("structure"))
     if data["evals"]:
         lines += ["## Checkpoints", "", "| checkpoint | step | pass@1 |", "|---|---|---|"]
         lines += [f"| {e['label']} | {e['step'] if e['step'] is not None else ''} | {e['pass@1']:.1%} |"
                   for e in data["evals"]]
     return "\n".join(lines) + "\n"
+
+
+def _pct(value: float | None) -> str:
+    return "-" if value is None else f"{value:.0%}"
+
+
+def _structure_md(structure: dict[str, Any] | None) -> list[str]:
+    """Tiers, domain combinations (seen in training or not) and milestones, base vs trained."""
+    if not structure:
+        return []
+    labels = [k for k in ("base", "trained") if k in structure["progress"]]
+    head = " | ".join(labels)
+    lines: list[str] = []
+    if structure["by_tier"]:
+        lines += ["## By tier", "", f"| tier | tasks | {head} |", "|---|---|" + "---|" * len(labels)]
+        lines += [f"| {r['name']} | {r['tasks']} | " + " | ".join(_pct(r.get(k)) for k in labels) + " |"
+                  for r in structure["by_tier"]] + [""]
+    if structure["by_combination"]:
+        lines += ["## By domain combination", "", "A combination never seen in training measures whether the agent "
+                  "combines skills it learned separately.", "",
+                  f"| domains | in training | tasks | {head} |", "|---|---|---|" + "---|" * len(labels)]
+        lines += [f"| {r['name']} | {'yes' if r.get('seen_in_train') else 'no'} | {r['tasks']} | "
+                  + " | ".join(_pct(r.get(k)) for k in labels) + " |" for r in structure["by_combination"]]
+        unseen = next((r for r in structure["composition"] if r["name"] == "unseen"), None)
+        if unseen:
+            lines += ["", "Multi-domain tasks with an unseen combination: "
+                      + ", ".join(f"{k} {_pct(unseen.get(k))}" for k in labels)]
+        lines.append("")
+    if structure["milestones"]:
+        progress = ", ".join(f"{k} {_pct(structure['progress'].get(k))}" for k in labels)
+        lines += ["## Milestones", "", f"Share of the open milestones passed per episode: {progress}.", "",
+                  f"| task | milestone | {head} |", "|---|---|" + "---|" * len(labels)]
+        lines += [f"| {r['task']} | {r['milestone']} | " + " | ".join(_pct(r.get(k)) for k in labels) + " |"
+                  for r in structure["milestones"]] + [""]
+    return lines

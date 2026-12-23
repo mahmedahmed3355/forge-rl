@@ -30,6 +30,14 @@ def evaluate(cfg: ForgeConfig, tasks: list[Task], policy: Any, *, label: str, ou
         sink(trajectories)
     ks = sorted({k for k in cfg.eval.k if k <= attempts} | {1})
     summary = summarize(trajectories, ks, cfg.eval.bootstrap_samples)
+    if any(t.tier or t.domains or t.milestones for t in tasks):
+        from ..tasks.loader import load_split
+        from .metrics import structure
+        train, _ = load_split(cfg.train_dir, "train")
+        extra = structure(trajectories, tasks, train)
+        for task_id, milestones in extra.pop("per_task_milestones", {}).items():
+            summary["per_task"][task_id]["milestones"] = milestones
+        summary.update(extra)
     summary.update({"label": label, "policy": policy.name, "attempts": attempts, "step": step,
                     "split": tasks[0].split, "created_at": started,
                     "wall_time_sec": round(time.time() - started, 1)})
