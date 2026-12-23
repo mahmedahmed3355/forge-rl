@@ -144,6 +144,7 @@ jobs:
                                  *(f"{p['probe']}: {p['detail']}" for p in t["probes"] if p.get("detail"))])
               lines.append(f"| {t['task_id']} | {t['verdict']} | {', '.join(scored) or '-'} | "
                            f"{notes.replace('|', '/')[:300]} |")
+          print("\n".join(lines))
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
               summary.write("\n".join(lines) + "\n")
           PY
