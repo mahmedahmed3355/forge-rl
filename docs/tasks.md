@@ -168,3 +168,11 @@ training on them: check the content of the outputs, test behaviour on fresh inpu
 the agent cannot see. (The `fix-script` example had exactly this problem, giving 0.5 to an empty script,
 until the audit caught it.)
 
+
+## Audit a task repository on GitHub Actions
+
+`forge audit` needs Docker but no GPU, so GitHub's runners can audit a whole public repository of Harbor
+tasks without using your disk: *Actions → audit-tasks → Run workflow*, then give the repository
+(`owner/name`), the folder that holds the tasks and, optionally, a few task names. Each task runs in its
+own job; tasks that ask for GPUs are listed and skipped. The run's summary has one table for every task
+(verdict, the probes that scored, notes), and the `audit-all` artifact has the full `audit.json`.

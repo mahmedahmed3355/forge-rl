@@ -1,0 +1,153 @@
+name: audit-tasks
+# `forge audit` on any public repository of Harbor tasks, one task per job, on GitHub's runners (Docker, no
+# GPU, no disk on your machine). Tasks that ask for GPUs are listed and skipped.
+#
+#   Actions → audit-tasks → Run workflow (repository, folder, optional names)
+#
+# A pull request that changes this file or the audit code runs it on two small external tasks, so the
+# workflow and `forge audit` keep working on tasks that are not ours.
+on:
+  workflow_dispatch:
+    inputs:
+      repository:
+        description: "owner/name of a public repository with Harbor tasks"
+        default: mahmedahmed3355/ai-code-evaluation-benchmarks
+      ref:
+        description: "branch or tag (empty: the default branch)"
+        default: ""
+      path:
+        description: "folder that holds the task folders"
+        default: tasks
+      only:
+        description: "space-separated task names or globs (empty: every task)"
+        default: ""
+  pull_request:
+    paths:
+      - .github/workflows/audit-tasks.yml
+      - forge_rl/tasks/audit.py
+      - forge_rl/env/**
+
+permissions:
+  contents: read
+
+env:
+  REPOSITORY: ${{ inputs.repository || 'mahmedahmed3355/ai-code-evaluation-benchmarks' }}
+  REF: ${{ inputs.ref || '' }}
+  TASKS_PATH: ${{ inputs.path || 'tasks' }}
+  ONLY: ${{ github.event_name == 'pull_request' && 'arabic-count-notification fastapi-async-concurrency' || inputs.only }}
+
+jobs:
+  list:
+    runs-on: ubuntu-latest
+    outputs:
+      tasks: ${{ steps.list.outputs.tasks }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ env.REPOSITORY }}
+          ref: ${{ env.REF }}
+          path: target
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - id: list
+        run: |
+          python - <<'PY'
+          import fnmatch, json, os, pathlib, tomllib
+          root = pathlib.Path("target") / os.environ["TASKS_PATH"]
+          only = os.environ.get("ONLY", "").split()
+          picked, gpu = [], []
+          for folder in sorted(p for p in root.iterdir() if (p / "task.toml").is_file()):
+              if only and not any(fnmatch.fnmatch(folder.name, pattern) for pattern in only):
+                  continue
+              manifest = tomllib.loads((folder / "task.toml").read_text())
+              (gpu if (manifest.get("environment") or {}).get("gpus") else picked).append(folder.name)
+          if not picked:
+              raise SystemExit(f"no task to audit under {root} (only: {only or 'all'})")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write(f"tasks={json.dumps(picked)}\n")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              summary.write(f"Auditing {len(picked)} task(s) from `{os.environ['REPOSITORY']}`.\n\n")
+              if gpu:
+                  summary.write(f"Skipped (need GPUs): {', '.join(gpu)}\n")
+          PY
+
+  audit:
+    needs: list
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        task: ${{ fromJSON(needs.list.outputs.tasks) }}
+    steps:
+      - name: Free disk space (large task images)
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          docker system prune -af >/dev/null
+          df -h /
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ env.REPOSITORY }}
+          ref: ${{ env.REF }}
+          path: target
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install .
+      - name: forge audit
+        run: |
+          forge init project >/dev/null
+          forge tasks pull target --path "$TASKS_PATH" --include "${{ matrix.task }}" --split test --project project
+          forge audit --project project -s sandbox.max_concurrency=1
+      - name: Keep the report
+        if: always()
+        run: |
+          mkdir -p report
+          if [ -f project/.forge/audit.json ]; then cp project/.forge/audit.json "report/${{ matrix.task }}.json"; fi
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: audit-${{ matrix.task }}
+          path: report/
+          if-no-files-found: warn
+
+  summary:
+    needs: audit
+    if: always() && needs.audit.result != 'skipped'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: audit-*
+          path: reports
+          merge-multiple: true
+      - name: One table for every task
+        run: |
+          python - <<'PY'
+          import json, os, pathlib
+          tasks = []
+          for path in sorted(pathlib.Path("reports").glob("*.json")):
+              tasks += json.loads(path.read_text())["tasks"]
+          pathlib.Path("audit.json").write_text(json.dumps({"tasks": tasks}, indent=2))
+          order = ["weak", "oracle_failed", "error", "partial", "robust"]
+          tasks.sort(key=lambda t: (order.index(t["verdict"]) if t["verdict"] in order else 9, t["task_id"]))
+          counts = {v: sum(1 for t in tasks if t["verdict"] == v) for v in order}
+          lines = [f"## forge audit: {os.environ['REPOSITORY']}", "",
+                   " · ".join(f"{k}: {v}" for k, v in counts.items() if v), "",
+                   "| task | verdict | probes above 0 | notes |", "|---|---|---|---|"]
+          for t in tasks:
+              scored = [f"{p['probe']} {p['reward']:.2f}" for p in t["probes"] if p.get("reward")]
+              notes = "; ".join([*([t["error"]] if t.get("error") else []), *t.get("notes", []),
+                                 *(f"{p['probe']}: {p['detail']}" for p in t["probes"] if p.get("detail"))])
+              lines.append(f"| {t['task_id']} | {t['verdict']} | {', '.join(scored) or '-'} | "
+                           f"{notes.replace('|', '/')[:300]} |")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              summary.write("\n".join(lines) + "\n")
+          PY
+      - uses: actions/upload-artifact@v7
+        with:
+          name: audit-all
+          path: audit.json
