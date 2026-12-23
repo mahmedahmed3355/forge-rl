@@ -87,6 +87,10 @@
 * `forge audit` reads file paths relative to the task's working directory (`deploy/start.sh`) as well as
   absolute ones, and no longer mistakes parts of URLs for paths.
 * `forge tasks pull --split auto` refuses tasks that declare their split (forge_domains / forge_milestones).
+* Separate verifier: artifacts with read-only folders (a task's 0555 data directory) copy out when forge
+  does not run as root, e.g. on GitHub's runners. forge now unpacks `docker cp`'s archive itself, keeping
+  folders writable for their owner and dropping links and special files.
+* `audit-tasks` workflow: `forge audit` on any public repository of Harbor tasks on GitHub Actions.
 * The README and guides install from GitHub until the package is on PyPI.
 * `collapse_repeats` never hides information: identical lines still collapse; lines that differ only in
   numbers are folded only in runs of 10+, keep their first and last 3 lines, and never when any line looks

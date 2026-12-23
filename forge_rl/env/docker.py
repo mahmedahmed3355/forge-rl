@@ -13,6 +13,7 @@ import json
 import os
 import shlex
 import subprocess
+import tarfile
 import threading
 import time
 import uuid
@@ -296,14 +297,48 @@ class DockerSandbox:
         self.exec(f"chmod -R a+rX {shlex.quote(remote_dir)}", timeout=60, user="root")
 
     def copy_out(self, remote_path: str, local_dir: Path, timeout: float = 300) -> Path | None:
-        """Copy a file or directory out of the container into local_dir; None if it does not exist."""
+        """Copy a file or directory out of the container into local_dir; None if it does not exist.
+
+        `docker cp` streams a tar archive that forge unpacks itself, so a read-only folder in the container
+        (a task's 0555 data directory, say) does not stop a non-root user from writing the files inside it:
+        folders are made writable by their owner here. Links and special files are dropped, as Harbor's tar
+        'data' filter does; regular files keep their mode, minus setuid/setgid."""
         local_dir.mkdir(parents=True, exist_ok=True)
-        proc = subprocess.run([self.docker, "cp", f"{self.name}:{remote_path}", str(local_dir)],
-                              capture_output=True, text=True, timeout=timeout)
-        if proc.returncode != 0:
-            if "No such container:path" in proc.stderr or "Could not find the file" in proc.stderr:
+        root = local_dir.resolve()
+        proc = subprocess.Popen([self.docker, "cp", f"{self.name}:{remote_path}", "-"],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        assert proc.stdout is not None and proc.stderr is not None
+        timer = threading.Timer(timeout, proc.kill)
+        timer.start()
+        problem = None
+        try:
+            with tarfile.open(fileobj=proc.stdout, mode="r|") as archive:
+                for member in archive:
+                    target = (root / member.name).resolve()
+                    if not (member.isfile() or member.isdir()) or not target.is_relative_to(root):
+                        continue                      # links, devices, fifos, paths that leave local_dir
+                    if member.isdir():
+                        member.mode = (member.mode | 0o700) & 0o7777
+                    member.mode &= ~0o6000            # no setuid / setgid
+                    member.uid, member.gid, member.uname, member.gname = os.getuid(), os.getgid(), "", ""
+                    if hasattr(tarfile, "fully_trusted_filter"):
+                        archive.extract(member, root, set_attrs=True, filter="fully_trusted")  # checked above
+                    else:  # pragma: no cover - Python without tar filters
+                        archive.extract(member, root, set_attrs=True)
+        except tarfile.TarError as exc:
+            problem = f"bad archive from docker cp: {exc}"
+        finally:
+            timer.cancel()
+            stderr = proc.stderr.read().decode(errors="replace")
+            proc.stdout.close()
+            proc.stderr.close()
+            code = proc.wait()
+        if code != 0:
+            if "No such container:path" in stderr or "Could not find the file" in stderr:
                 return None
-            raise SandboxError(f"docker cp out failed: {proc.stderr.strip()[-500:]}")
+            raise SandboxError(f"docker cp out failed: {stderr.strip()[-500:] or f'exit {code}'}")
+        if problem:
+            raise SandboxError(problem)
         return local_dir / Path(remote_path).name
 
     def copy_path_in(self, local_path: Path, remote_path: str, timeout: float = 300) -> None:

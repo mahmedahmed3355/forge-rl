@@ -147,6 +147,29 @@ def test_separate_verifier_sees_only_artifacts(project):
     assert _forge_containers() == 0
 
 
+def test_copy_out_read_only_folders(tmp_path):
+    """Artifacts with read-only folders (a task's 0555 data directory) copy out even when forge does not run
+    as root, as on GitHub's runners; links and special bits do not come along."""
+    import os
+    import stat
+
+    from forge_rl.env.docker import DockerSandbox
+    box = DockerSandbox("python:3.12-slim", name_hint="copy-out")
+    box.start()
+    try:
+        box.exec("mkdir -p /app/data /app/code && echo db > /app/data/legacy.db && echo x > /app/code/run "
+                 "&& chmod 4755 /app/code/run && chmod 0444 /app/data/legacy.db && chmod 0555 /app/data "
+                 "&& ln -s /etc/passwd /app/code/escape && mkfifo /app/code/pipe", user="root")
+        out = box.copy_out("/app", tmp_path / "out")
+        assert out is not None and (out / "data" / "legacy.db").read_text() == "db\n"
+        assert not (out / "code" / "escape").exists() and not (out / "code" / "pipe").exists()
+        assert not os.stat(out / "code" / "run").st_mode & stat.S_ISUID
+        assert os.stat(out / "data").st_mode & stat.S_IWUSR               # writable for cleanup
+        assert box.copy_out("/no/such/path", tmp_path / "none") is None
+    finally:
+        box.stop()
+
+
 @pytest.mark.skipif(not __import__("os").environ.get("FORGE_TEST_DOCKER_HOST"),
                     reason="set FORGE_TEST_DOCKER_HOST (e.g. ssh://forge-docker) to test a remote Docker host")
 def test_remote_docker_host(project, monkeypatch):
