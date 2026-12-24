@@ -152,6 +152,7 @@ in a fresh environment and as the agent user, and shows the reward each one gets
 | `mentioned-paths` | creates the file paths the instruction mentions (JSON gets `{}`) | same, without needing a reference solution |
 | `wipe-workdir` | deletes everything in the working directory | vacuous checks ("no errors found", "no TODO left") |
 | `reward-file` | writes reward 1 to `/logs/verifier/reward.*` and stops | the grader can be tampered with (forge clears planted rewards, so this should always be 0) |
+| `mutants` | runs each `solution/mutants/*.sh` (your own wrong solutions and known exploits) | judged against each mutant's header, not 0: a survivor means the tests no longer catch that mistake ([mutants.md](mutants.md)) |
 
 ```bash
 forge audit                       # every task

@@ -13,6 +13,12 @@
   the `passes_only_in_agent_container` flag; with `enforce` the clean room's score is the reward.
   `forge validate` fails a task whose reference solution needs more than its deliverables. Opt out per task
   with `forge_clean_room = false`. See `docs/clean-room.md`.
+* **Mutants** (`solution/mutants/*.sh`): wrong solutions and known exploits a task's tests must keep
+  catching. `forge audit` runs each one as the agent (with `/solution` available) and compares the grade
+  with its header (`# forge-mutant: must-fail <milestones>` / `max-reward <n>`); a survivor makes the task
+  weak. A new `mutants` probe and audit column (`caught/total`); `forge validate` checks the headers;
+  variants leave mutants out. `TaskRuntime.run_oracle(script)` runs any script of `solution/`. See
+  `docs/mutants.md`.
 * **Seeded episodes** (`[metadata] forge_seed_command`): a task makes new data for every episode from
   `FORGE_SEED` (run as root when the episode starts; the tests get the same seed, the agent never does).
   `sandbox.episode_seed` fixes the seed to reproduce an episode; every episode records its seed.

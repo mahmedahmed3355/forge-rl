@@ -104,6 +104,13 @@ def audit(project: str = ProjectOpt, overrides: Optional[list[str]] = SetOpt,
         by_probe = {p.probe: p for p in item.probes}
         cells = []
         for name in probes:
+            if name == "mutants":
+                caught = sum(1 for m in item.mutants if m.reward is not None and not m.survived)
+                total = len(item.mutants)
+                color = "red" if any(m.survived for m in item.mutants) else (
+                    "yellow" if caught < total else "green")
+                cells.append(f"[{color}]{caught}/{total} caught[/]" if total else "-")
+                continue
             result = by_probe.get(name)
             if result is None or result.reward is None:
                 cells.append("-")
@@ -112,7 +119,7 @@ def audit(project: str = ProjectOpt, overrides: Optional[list[str]] = SetOpt,
                     "yellow" if result.reward > cfg.audit.partial_threshold else "green")
                 cells.append(f"[{color}]{result.reward:.2f}[/]")
         notes = "; ".join([*([item.error] if item.error else []), *item.notes,
-                           *(f"{p.probe}: {p.detail}" for p in item.probes if p.detail)])
+                           *(f"{p.probe}: {p.detail}" for p in item.probes if p.detail and not p.survived)])
         table.add_row(item.split, item.task_id, f"[{colors[item.verdict]}]{item.verdict}[/]", *cells, notes[:300])
     console.print(table)
     counts = {v: sum(1 for r in results if r.verdict == v) for v in order}
@@ -123,6 +130,9 @@ def audit(project: str = ProjectOpt, overrides: Optional[list[str]] = SetOpt,
     if counts["weak"]:
         console.print("[red]weak tasks reward a non-solution: strengthen their tests (check the content, not "
                       "only that files exist) or keep them out of training[/]")
+    if any(m.survived for r in results for m in r.mutants):
+        console.print("[red]a surviving mutant is a mistake or a trick the tests no longer catch: see the "
+                      "notes, fix the tests, and keep the mutant[/]")
 
 
 tasks_app = typer.Typer(no_args_is_help=True, help="Create, import and inspect tasks.")
