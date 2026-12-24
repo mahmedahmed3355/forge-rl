@@ -7,6 +7,13 @@
   remote Docker host guide replaces it.
 
 ### Added
+* **`forge experiment`** (`plan`, `check`, `run`, `status`): a study of several runs (arms × seeds) from one
+  YAML file. Checks the machine first (Docker, GPUs, disk, every arm's config, tasks, held-out projects), runs
+  every arm with the normal pipeline and continues where it stopped, shares one baseline when the arms
+  differ only in training settings, evaluates the base and each final model on held-out projects, and
+  writes a summary (pass@1, seen / unseen combinations, milestone progress, hacking flags, held-out
+  pass@1). See docs/experiments.md (Experiment files).
+* `scripts/gpu-vm-setup.sh`: Docker, the NVIDIA container toolkit and forge-rl on a fresh Ubuntu GPU VM.
 * **Clean-room verification** (`reward.clean_room`: `off`, `check`, `enforce`): shared-verifier tasks are
   graded a second time on the agent's deliverables alone (`[metadata] forge_deliverables`, else the work
   dir) in a fresh container from the task's image. A score that passes only in the agent's container gets
