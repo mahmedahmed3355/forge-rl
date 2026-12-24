@@ -13,6 +13,8 @@
   the `passes_only_in_agent_container` flag; with `enforce` the clean room's score is the reward.
   `forge validate` fails a task whose reference solution needs more than its deliverables. Opt out per task
   with `forge_clean_room = false`. See `docs/clean-room.md`.
+* `forge audit --probe mutants` alone: a task whose mutants are all caught is robust (it was `error`,
+  as no generic probe had run).
 * **Mutants** (`solution/mutants/*.sh`): wrong solutions and known exploits a task's tests must keep
   catching. `forge audit` runs each one as the agent (with `/solution` available) and compares the grade
   with its header (`# forge-mutant: must-fail <milestones>` / `max-reward <n>`); a survivor makes the task
