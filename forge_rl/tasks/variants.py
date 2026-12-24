@@ -73,12 +73,31 @@ def _build_steps(task: Task, start: str, count: int) -> str:
     ])
 
 
+SEEDED_STEPS = "/opt/forge-steps"
+
+
+def _seeded_steps(start: str, count: int) -> str:
+    """A seeded task makes its data when the episode starts, so the steps cannot run at build: the image only
+    carries them, and forge runs them (as the agent) right after the seed command, then deletes them."""
+    return "\n".join([
+        "",
+        f"# forge tasks variants: start at milestone {start!r}; the first {count} solution step(s) run when the",
+        "# episode starts, after the seed command (forge_start_steps), and are deleted before the agent starts",
+        "USER root",
+        f"COPY {STEPS_FOLDER}/ {SEEDED_STEPS}/",
+        f"RUN chmod -R a+rX {SEEDED_STEPS}",
+        "",
+    ])
+
+
 def _variant_manifest(text: str, task: Task, start: str) -> str:
-    """task.toml with the variant's name and the two variant fields under [metadata]."""
+    """task.toml with the variant's name and the variant fields under [metadata]."""
     lines = [f'forge_variant_of = "{task.id}"', f'forge_start_milestone = "{start}"']
+    if task.seed_command:
+        lines.append(f'forge_start_steps = "{SEEDED_STEPS}"')
     text = re.sub(r'(?m)^(\s*name\s*=\s*")([^"]*)(")', lambda m: f"{m.group(1)}{m.group(2)}{SEPARATOR}{start}"
                   f"{m.group(3)}", text, count=1)
-    text = re.sub(r"(?m)^\s*forge_(variant_of|start_milestone)\s*=.*\n?", "", text)
+    text = re.sub(r"(?m)^\s*forge_(variant_of|start_milestone|start_steps)\s*=.*\n?", "", text)
     header = r"(?m)^[ \t]*\[metadata\][ \t]*(#.*)?$"
     if re.search(header, text):
         return re.sub(header, lambda m: m.group(0) + "\n" + "\n".join(lines), text, count=1)
@@ -122,7 +141,8 @@ def make_variants(task: Task, out_dir: Path, *, overwrite: bool = False, dry_run
         shutil.copytree(task.solution_dir, copied, symlinks=False,
                         ignore=shutil.ignore_patterns("solve.sh", *[p.name for p in steps[index:]]))
         restore = _last_user(base)
-        dockerfile.write_text(base.rstrip("\n") + "\n" + _build_steps(task, start, index)
+        lines = _seeded_steps(start, index) if task.seed_command else _build_steps(task, start, index)
+        dockerfile.write_text(base.rstrip("\n") + "\n" + lines
                               + (f"USER {restore}\n" if restore else ""), encoding="utf-8")
         manifest = target / "task.toml"
         manifest.write_text(_variant_manifest(manifest.read_text(encoding="utf-8"), task, start), encoding="utf-8")

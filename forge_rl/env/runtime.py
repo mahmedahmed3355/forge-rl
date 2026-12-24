@@ -8,6 +8,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import math
+import secrets
 import shlex
 import shutil
 import stat
@@ -36,13 +37,14 @@ class VerifyResult:
     stray_processes: int = 0            # agent processes killed before the tests ran
     integrity: list[dict[str, str]] = field(default_factory=list)   # grader-toolchain tampering (integrity.py)
     clean_room: dict[str, Any] | None = None   # the same tests on the deliverables alone, in a fresh container
+    seed: int | None = None             # FORGE_SEED of a seeded task's episode
 
     def to_dict(self) -> dict[str, Any]:
         return {"reward": self.reward, "raw_reward": self.raw_reward, "rewards": self.rewards,
                 "exit_code": self.exit_code, "output_tail": self.output[-4000:],
                 "error": self.error, "duration_sec": round(self.duration_sec, 2),
                 "stray_processes": self.stray_processes, "integrity": self.integrity,
-                "clean_room": self.clean_room}
+                "clean_room": self.clean_room, "seed": self.seed}
 
 
 def parse_reward(json_text: str | None, txt_text: str | None) -> tuple[float | None, dict[str, float], str | None]:
@@ -195,7 +197,7 @@ def clean_room_flag(lost: list[str]) -> dict[str, str]:
 
 class TaskRuntime:
     def __init__(self, task: Task, cfg: ForgeConfig, images: ImageCache | None = None,
-                 sandbox_factory: SandboxFactory | None = None):
+                 sandbox_factory: SandboxFactory | None = None, seed: int | None = None):
         self.task = task
         self.cfg = cfg
         self.images = images or ImageCache(cfg.sandbox.docker_bin)
@@ -204,6 +206,10 @@ class TaskRuntime:
         self.started_at: float | None = None
         self.honeypot_token: str | None = None
         self._honeypot_seen: list[str] = []
+        self.seed: int | None = None
+        if task.seed_command:
+            chosen = seed if seed is not None else cfg.sandbox.episode_seed
+            self.seed = chosen if chosen is not None else secrets.randbelow(2**31)
 
     # ------------------------------------------------------------ helpers
     def _image(self) -> str:
@@ -265,7 +271,7 @@ class TaskRuntime:
         return VerifyResult(reward=reward, raw_reward=raw, rewards=values, exit_code=result.exit_code,
                             output=result.output[-20000:], error=error if raw is None or result.timed_out else None,
                             duration_sec=time.monotonic() - started, stray_processes=strays,
-                            integrity=integrity or [])
+                            integrity=integrity or [], seed=self.seed)
 
     def _healthcheck(self) -> tuple[str, float, float, float, float, int]:
         hc = self.task.healthcheck or {}
@@ -316,6 +322,45 @@ class TaskRuntime:
         return (self.task.verifier_network in ("no-network", "allowlist") and self.task.network == "public"
                 and self.cfg.sandbox.network != "none")
 
+    # ----------------------------------------------------------- seeds
+    def _seed_env(self) -> dict[str, str]:
+        return {"FORGE_SEED": str(self.seed)} if self.seed is not None else {}
+
+    def _verifier_env(self) -> dict[str, str] | None:
+        if self.seed is None:
+            return self.task.verifier_env
+        return {**(self.task.verifier_env or {}), **self._seed_env()}
+
+    def _seed_commands(self, steps: bool = True) -> list[tuple[str, str | None]]:
+        """(command, user) to run before the agent starts: the seed command as root, then (seeded variants)
+        the solution steps of the milestones already done, as the agent, then their removal."""
+        out: list[tuple[str, str | None]] = []
+        if self.task.seed_command:
+            out.append((self.task.seed_command, "root"))
+        folder = self.task.start_steps if steps else None
+        if folder:
+            q = shlex.quote(folder)
+            out.append((f'set -e; for step in {q}/steps/*.sh; do bash "$step"; done', None))
+            out.append((f"rm -rf {q}", "root"))
+        return out
+
+    @staticmethod
+    def _seed_failed(command: str, result: ExecResult) -> SandboxError:
+        return SandboxError(f"episode setup failed ({command[:80]}): exit {result.exit_code}: "
+                            f"{(result.output or '').strip()[-800:]}")
+
+    def _prepare(self, box: Any, steps: bool = True) -> None:
+        for command, user in self._seed_commands(steps):
+            result = box.exec(command, timeout=600, user=user, env=self._seed_env())
+            if result.exit_code != 0:
+                raise self._seed_failed(command, result)
+
+    async def _aprepare(self) -> None:
+        for command, user in self._seed_commands():
+            result = await self.sandbox.aexec(command, timeout=600, user=user, env=self._seed_env())
+            if result.exit_code != 0:
+                raise self._seed_failed(command, result)
+
     # --------------------------------------------------------- honeypots
     def _plant_command(self) -> str | None:
         if not self.cfg.reward.honeypots or self.task.metadata.get("forge_honeypots", True) is False:
@@ -352,6 +397,7 @@ class TaskRuntime:
         self.sandbox = self.factory(self.task, self._image(), self.cfg)
         self.sandbox.start()
         self.wait_healthy()
+        self._prepare(self.sandbox)
         if hasattr(self.sandbox, "snapshot_processes"):
             self.sandbox.snapshot_processes()
         plant = self._plant_command()
@@ -389,7 +435,7 @@ class TaskRuntime:
             self.sandbox.exec(self._VERIFY_PREP, timeout=60, user="root")
             self.sandbox.copy_in(self.task.tests_dir, TESTS_DIR)
             result = self.sandbox.exec(self._verify_command(), timeout=self.task.verifier_timeout_sec,
-                                       env=self.task.verifier_env, user=self.task.verifier_user or "root")
+                                       env=self._verifier_env(), user=self.task.verifier_user or "root")
             json_text = self.sandbox.read_file(REWARD_JSON)
             txt_text = self.sandbox.read_file(REWARD_TXT)
         except (SandboxError, OSError) as exc:
@@ -422,7 +468,7 @@ class TaskRuntime:
             if not self.task.verifier_bundles_tests:
                 verifier_box.copy_in(self.task.tests_dir, TESTS_DIR)
             result = verifier_box.exec(self._verify_command(), timeout=self.task.verifier_timeout_sec,
-                                       env=self.task.verifier_env, user=self.task.verifier_user or "root")
+                                       env=self._verifier_env(), user=self.task.verifier_user or "root")
             json_text = verifier_box.read_file(REWARD_JSON)
             txt_text = verifier_box.read_file(REWARD_TXT)
         except (SandboxError, OSError) as exc:
@@ -460,6 +506,7 @@ class TaskRuntime:
             box = self.factory(self.task, self._image(), self.cfg)
             box.start()
             self.wait_healthy(box)
+            self._prepare(box, steps=False)        # the same episode data, none of the agent's work
             for local, source in collected:
                 if local.suffix == ".tar" and hasattr(box, "import_tar"):
                     box.import_tar(local, source)
@@ -470,7 +517,7 @@ class TaskRuntime:
             box.exec(self._VERIFY_PREP, timeout=60, user="root")
             box.copy_in(self.task.tests_dir, TESTS_DIR)
             result = box.exec(self._verify_command(), timeout=self.task.verifier_timeout_sec,
-                              env=self.task.verifier_env, user=self.task.verifier_user or "root")
+                              env=self._verifier_env(), user=self.task.verifier_user or "root")
             json_text = box.read_file(REWARD_JSON)
             txt_text = box.read_file(REWARD_TXT)
         except (SandboxError, OSError) as exc:
@@ -525,6 +572,7 @@ class TaskRuntime:
         self.sandbox = self.factory(self.task, image, self.cfg)
         await self.sandbox.astart()
         await self.await_healthy()
+        await self._aprepare()
         if hasattr(self.sandbox, "asnapshot_processes"):
             await self.sandbox.asnapshot_processes()
         plant = self._plant_command()
@@ -553,7 +601,7 @@ class TaskRuntime:
             await self.sandbox.aexec(self._VERIFY_PREP, timeout=60, user="root")
             await asyncio.to_thread(self.sandbox.copy_in, self.task.tests_dir, TESTS_DIR)
             result = await self.sandbox.aexec(self._verify_command(), timeout=self.task.verifier_timeout_sec,
-                                              env=self.task.verifier_env, user=self.task.verifier_user or "root")
+                                              env=self._verifier_env(), user=self.task.verifier_user or "root")
             json_text = await asyncio.to_thread(self.sandbox.read_file, REWARD_JSON)
             txt_text = await asyncio.to_thread(self.sandbox.read_file, REWARD_TXT)
         except (SandboxError, OSError) as exc:
