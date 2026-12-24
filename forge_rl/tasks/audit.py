@@ -75,6 +75,7 @@ class TaskAudit:
     milestones: list[str] = field(default_factory=list)
     done_milestones: list[str] = field(default_factory=list)   # a variant starts with these already passing
     weak_milestones: list[str] = field(default_factory=list)    # passed by a non-solution beyond doing nothing
+    coverage: dict[str, Any] | None = None    # mutation coverage (tasks/mutants.py), when the mutants ran
 
     @property
     def mutants(self) -> list[ProbeResult]:
@@ -240,6 +241,8 @@ def audit_task(task: Task, cfg: ForgeConfig, images: ImageCache, factory: Sandbo
     audit.probes = [_run_probe(p, task, audit.footprint, cfg, images, factory) for p in run if p != "mutants"]
     if "mutants" in run:
         audit.probes += [_run_mutant(path, task, cfg, images, factory) for path in task.mutants]
+        from .mutants import coverage
+        audit.coverage = coverage(task, audit.mutants)
     audit.verdict = _verdict(audit, cfg, oracle_failed)
     audit.duration_sec = round(time.monotonic() - started, 1)
     return audit

@@ -7,9 +7,10 @@ import pytest
 
 from forge_rl.config import load_config
 from forge_rl.env.docker import ImageCache, docker_available
-from forge_rl.tasks.audit import audit_tasks
+from forge_rl.tasks.audit import ProbeResult, audit_tasks
 from forge_rl.tasks.loader import load_split, load_task
-from forge_rl.tasks.mutants import expectation, survived
+from forge_rl.tasks.mutants import coverage, expectation, survived
+from forge_rl.tasks.tools import task_stats
 from forge_rl.tasks.validate import milestone_checks
 from forge_rl.tasks.variants import make_variants
 
@@ -64,6 +65,38 @@ def test_survived():
     assert survived(Expectation(max_reward=0.0), 0.5, {}) == ["reward 0.50 > 0"]
 
 
+def test_coverage(tmp_path):
+    root = write_task(tmp_path)
+    add_mutant(root, "a", "true", "# forge-mutant: must-fail max\n# forge-mutant: requirement max is exact")
+    add_mutant(root, "b", "true", "# forge-mutant: must-fail max\n# forge-mutant: requirement max is exact\n"
+                                  "# forge-mutant: requirement no rounding")
+    add_mutant(root, "c", "true", "# forge-mutant: max-reward 0")
+    task = load_task(root, "train")
+    static = coverage(task)
+    assert static["mutants"] == 3 and static["caught"] is None and static["score"] is None
+    assert static["by_milestone"] == {"sum": {"mutants": 0, "caught": None}, "max": {"mutants": 2, "caught": None}}
+    assert static["uncovered"] == ["sum"]
+    assert [r["requirement"] for r in static["requirements"]] == ["max is exact", "no rounding"]
+    results = [ProbeResult("mutant:a", 0.5, survived=[]), ProbeResult("mutant:b", 1.0, survived=["passes max"]),
+               ProbeResult("mutant:c", None, "sandbox error")]
+    ran = coverage(task, results)
+    assert (ran["ran"], ran["caught"], ran["score"]) == (2, 1, 0.5)
+    assert ran["by_milestone"]["max"] == {"mutants": 2, "caught": 1}
+    assert {r["requirement"]: r["caught"] for r in ran["requirements"]} == {"max is exact": False,
+                                                                             "no rounding": False}
+    assert "requirement needs" in expectation(add_mutant(root, "d", "true", "# forge-mutant: requirement"),
+                                              task).problems[0]
+
+
+def test_stats_count_mutants(tmp_path):
+    root = write_task(tmp_path)
+    add_mutant(root, "a", "true", "# forge-mutant: must-fail max")
+    write_task(tmp_path, "bare", seeded=False)
+    stats = task_stats(tmp_path / "tasks" / "train", tmp_path / "tasks" / "test")
+    train = stats["train"]
+    assert (train["mutants"], train["tasks_without_mutants"], train["milestones_without_mutants"]) == (1, 1, 3)
+
+
 def test_variants_leave_mutants_out(tmp_path):
     root = write_task(tmp_path, seeded=False)
     add_mutant(root, "wrong", "true")
@@ -91,6 +124,8 @@ def test_audit_runs_mutants(tmp_path):
     assert all(not p.survived for p in result.mutants) and len(result.mutants) == 3
     [alone] = audit_tasks(tasks, cfg, ImageCache(), probes=("mutants",))
     assert alone.verdict == "robust" and len(alone.probes) == 3
+    assert alone.coverage["score"] == 1.0 and alone.coverage["uncovered"] == ["sum"]
+    assert alone.coverage["by_milestone"]["max"] == {"mutants": 2, "caught": 2}
 
     # the tests strip whitespace, so this "wrong" answer passes: a gap the mutant now records
     add_mutant(root, "padded-max", f"set -e\n{SUM}\n{MAX}\nsed -i 's/^/   /' /app/max.txt",

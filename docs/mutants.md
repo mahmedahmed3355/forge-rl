@@ -29,11 +29,27 @@ bash /solution/solve.sh inference api        # everything right except batching
 | `# forge-mutant: must-fail batching` | each listed milestone scores below 1 (several: `must-fail a b` or `a, b`) |
 | `# forge-mutant: max-reward 0` | the reward is at most this |
 | none | the reward is below 1 |
+| `# forge-mutant: requirement 422 for numeric strings` | (no condition) names the requirement of the spec it breaks, for the coverage report; repeatable |
 
 A mutant that does better than its header allows **survived**: the audit calls the task `weak` and says
 which mutant got away with what. A mutant that cannot run (a bad header, a sandbox error) keeps the task
 from being called `robust`. `forge validate` checks the headers (a `must-fail` name must be a milestone of
 the task). In the audit table the `mutants` column shows `caught/total`. `--probe mutants` runs only them.
+
+## Mutation coverage
+
+`forge audit` adds a `mutation coverage` table (and `coverage` in `.forge/audit.json`) for every task with
+mutants:
+
+| Column | Meaning |
+|---|---|
+| score | mutants caught / mutants that ran |
+| by milestone | for each milestone still open, the mutants whose `must-fail` names it, and how many were caught |
+| no mutant for | open milestones no mutant targets: nothing shows their tests catch a mistake |
+| requirements not caught | `requirement` tags with a surviving mutant |
+
+`forge tasks stats` shows the static part without Docker: mutants per split, tasks without any, and
+milestones that no mutant targets. Aim for a 100% score and no milestone without a mutant.
 
 ## Why keep them
 
