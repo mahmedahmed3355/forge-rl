@@ -182,6 +182,10 @@ def milestone_checks(task: Task) -> list[Check]:
         checks.append(Check("metadata", WARN, "forge_tier should be 1, 2 or 3"))
     if "forge_domains" in meta and not task.domains:
         checks.append(Check("metadata", WARN, "forge_domains should be a non-empty list of names"))
+    if "forge_readonly" in meta:
+        raw = meta["forge_readonly"]
+        if not (isinstance(raw, list) and raw and all(isinstance(p, str) and p.strip() for p in raw)):
+            checks.append(Check("readonly", FAIL, "forge_readonly must be a non-empty list of path patterns"))
     return checks
 
 
@@ -299,6 +303,7 @@ def dynamic_checks(task: Task, cfg: ForgeConfig, images: ImageCache,
     if task.has_solution:
         details = []
         clean_lost: list[str] = []
+        readonly_hits: list[str] = []
         seeds: list[int] = []
         for run in range(max(1, cfg.validation.oracle_runs)):
             runtime = TaskRuntime(task, cfg, images, factory)
@@ -316,6 +321,9 @@ def dynamic_checks(task: Task, cfg: ForgeConfig, images: ImageCache,
                 absent = [m for m in task.milestones if m not in result.rewards]
                 if task.milestones and not result.error and "reward" not in result.rewards and absent:
                     details.append(f"{tag}: reward.json has no score for milestone(s) {', '.join(absent)}")
+                for flag in result.integrity:
+                    if flag.get("rule") == "readonly_modified":
+                        readonly_hits.append(f"{tag}: {flag.get('command', '')}")
                 room = result.clean_room or {}
                 if room.get("lost"):
                     clean_lost = room["lost"]
@@ -343,6 +351,9 @@ def dynamic_checks(task: Task, cfg: ForgeConfig, images: ImageCache,
         if seeds and all(r >= 1.0 - 1e-9 for r in oracle_rewards):
             checks.append(Check("seeds", PASS, f"the reference solution passes on {len(seeds)} episode seeds "
                                 f"({', '.join(map(str, seeds))}); each episode gets its own"))
+        if readonly_hits:
+            checks.append(Check("readonly", FAIL, "the reference solution changes files the task declares "
+                                "read-only ([metadata] forge_readonly): " + "; ".join(readonly_hits)[-800:]))
         if clean_lost:
             what = ", ".join(clean_lost)
             checks.append(Check("clean-room", FAIL, f"the reference solution passes ({what}) only in its own container, "
