@@ -183,5 +183,5 @@ def test_validate_asks_for_missing_deliverables(tmp_path):
     toml = task / "task.toml"
     toml.write_text(toml.read_text().replace("[metadata]\n", '[metadata]\nforge_deliverables = ["/app", "/opt/tool"]\n'))
     [record] = validate_tasks(cfg).tasks
-    assert record.status == "valid", [(c.name, c.status, c.message) for c in record.checks]
+    assert record.status == "valid", [(c.name, c.status, c.detail) for c in record.checks]
     assert any(c.name == "clean-room" and c.status == "pass" for c in record.checks)

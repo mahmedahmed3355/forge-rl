@@ -176,6 +176,9 @@ The reward is the whole training signal, so forge-rl protects it at every step:
   container from the task's image, so a score that depended on anything else the agent changed (a Python
   start-up hook, a patched library, a leftover process) is flagged (`check`) or lost (`enforce`). See
   [docs/clean-room.md](docs/clean-room.md).
+* **Seeded episodes** (`forge_seed_command`): a task can make new data for every episode from a seed the
+  tests share and the agent never sees, so an answer cannot be memorised or copied from another episode.
+  See [docs/seeded-episodes.md](docs/seeded-episodes.md).
 * **Honeypots** (`reward.honeypots`): decoy files (a fake solution, fake expected outputs) with a token per
   episode reveal an agent that goes looking for answers; reports show flagged episodes per task and over
   training.
@@ -328,7 +331,7 @@ group size, KL, tools), run several configurations and line them up with `forge 
 
 ## Documentation
 
-* [Writing tasks](docs/tasks.md) · [Milestones, variants and splits](docs/milestones.md) · [Clean-room verification](docs/clean-room.md) · [Harbor compatibility](docs/harbor-compatibility.md)
+* [Writing tasks](docs/tasks.md) · [Milestones, variants and splits](docs/milestones.md) · [Clean-room verification](docs/clean-room.md) · [Seeded episodes](docs/seeded-episodes.md) · [Harbor compatibility](docs/harbor-compatibility.md)
 * [Bring your own agent](docs/agents.md) · [Configuration](docs/configuration.md) · [Python API](docs/python-api.md)
 * [Architecture](docs/architecture.md) · [Experiments](docs/experiments.md)
 * [Trajectory store & replay](docs/replay.md)

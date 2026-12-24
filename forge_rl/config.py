@@ -97,6 +97,9 @@ class SandboxConfig:
     # GPUs task containers may use (tasks with [environment].gpus get whole devices, one container per
     # device). null: every GPU nvidia-smi sees on this machine; [] disables GPUs for tasks.
     task_gpus: list[str] | None = None
+    # Tasks with [metadata] forge_seed_command make their data per episode from FORGE_SEED. null: a new random
+    # seed every episode (recorded with the episode); a number: that seed every time (to reproduce one).
+    episode_seed: int | None = None
 
 
 @dataclass

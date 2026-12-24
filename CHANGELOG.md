@@ -13,6 +13,12 @@
   the `passes_only_in_agent_container` flag; with `enforce` the clean room's score is the reward.
   `forge validate` fails a task whose reference solution needs more than its deliverables. Opt out per task
   with `forge_clean_room = false`. See `docs/clean-room.md`.
+* **Seeded episodes** (`[metadata] forge_seed_command`): a task makes new data for every episode from
+  `FORGE_SEED` (run as root when the episode starts; the tests get the same seed, the agent never does).
+  `sandbox.episode_seed` fixes the seed to reproduce an episode; every episode records its seed.
+  `forge validate` runs the reference solution on several seeds; the clean room replays the seed; variants
+  of seeded tasks run their steps at episode start (`forge_start_steps`) and delete them before the agent
+  starts. See `docs/seeded-episodes.md`.
 * **Honeypots** (`reward.honeypots`): decoy files (a fake reference solution, fake expected outputs, a fake
   previous run) with a per-episode token; `honeypot_read`, `honeypot_opened` (access time) and
   `honeypot_used` (token in the deliverables) are suspicious flags. Opt out per task with

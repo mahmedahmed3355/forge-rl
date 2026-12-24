@@ -56,6 +56,7 @@ run that is already in progress.
 | `storage_mb` | `0` | Disk quota per container (`--storage-opt size=`); only works on storage drivers that support quotas (overlay2 on xfs with pquota, btrfs, zfs). |
 | `image_entrypoint` | `keep` | Keep the image's `ENTRYPOINT` (Harbor behaviour: it may start the task's services or MCP server) and pass the keep-alive as its command. `override` replaces it with a plain shell. |
 | `task_gpus` | `null` | GPU devices task containers may use (`["0", "1"]`); tasks with `[environment].gpus` get whole devices, one container per device. `null`: every GPU `nvidia-smi` shows on this machine (none when `docker_host` is set: then `--gpus N` is passed as is); `[]`: none. |
+| `episode_seed` | `null` | Seeded tasks (`[metadata] forge_seed_command`): `null` gives every episode a new random `FORGE_SEED`; a number uses that seed every time, to reproduce an episode. See [seeded-episodes.md](seeded-episodes.md). |
 | `docker_bin` | `docker` | Docker CLI to call (`podman` works for most tasks). |
 | `docker_host` | `null` | Run the containers on another machine, e.g. `ssh://forge-docker` (sets `DOCKER_HOST`). For a GPU machine that cannot run Docker, see [remote-docker.md](remote-docker.md). |
 

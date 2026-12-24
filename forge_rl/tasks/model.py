@@ -114,6 +114,19 @@ class Task:
         return self.milestones[:self.milestones.index(start)] if start else ()
 
     @property
+    def seed_command(self) -> str | None:
+        """[metadata] forge_seed_command: run as root when an episode starts, with FORGE_SEED set, to make
+        this episode's data. The tests get the same FORGE_SEED (see docs/seeded-episodes.md)."""
+        value = self.metadata.get("forge_seed_command")
+        return value if isinstance(value, str) and value.strip() else None
+
+    @property
+    def start_steps(self) -> str | None:
+        """A seeded variant's solution steps, run after the seed command instead of at image build."""
+        value = self.metadata.get("forge_start_steps")
+        return value if isinstance(value, str) and value.startswith("/") else None
+
+    @property
     def tests_dir(self) -> Path:
         return self.path / "tests"
 

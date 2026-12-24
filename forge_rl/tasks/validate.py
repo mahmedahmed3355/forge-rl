@@ -165,6 +165,10 @@ def milestone_checks(task: Task) -> list[Check]:
             checks.append(Check("milestones", FAIL, "forge_milestones must be a non-empty list of names"))
         elif len(set(raw)) != len(raw):
             checks.append(Check("milestones", FAIL, "forge_milestones has duplicates"))
+    if "forge_seed_command" in meta and task.seed_command is None:
+        checks.append(Check("seeds", FAIL, "forge_seed_command must be a non-empty shell command"))
+    if "forge_start_steps" in meta and task.start_steps is None:
+        checks.append(Check("seeds", FAIL, "forge_start_steps must be an absolute path in the image"))
     if "forge_start_milestone" in meta and task.start_milestone is None:
         checks.append(Check("milestones", FAIL, f"forge_start_milestone {meta['forge_start_milestone']!r} is not "
                                                 "one of forge_milestones"))
@@ -289,8 +293,12 @@ def dynamic_checks(task: Task, cfg: ForgeConfig, images: ImageCache,
     if task.has_solution:
         details = []
         clean_lost: list[str] = []
+        seeds: list[int] = []
         for run in range(max(1, cfg.validation.oracle_runs)):
             runtime = TaskRuntime(task, cfg, images, factory)
+            tag = f"run {run + 1}" + (f" (seed {runtime.seed})" if runtime.seed is not None else "")
+            if runtime.seed is not None:
+                seeds.append(runtime.seed)
             try:
                 started = time.monotonic()
                 runtime.start()
@@ -301,19 +309,19 @@ def dynamic_checks(task: Task, cfg: ForgeConfig, images: ImageCache,
                 oracle_rewards.append(result.reward)
                 absent = [m for m in task.milestones if m not in result.rewards]
                 if task.milestones and not result.error and "reward" not in result.rewards and absent:
-                    details.append(f"run {run + 1}: reward.json has no score for milestone(s) {', '.join(absent)}")
+                    details.append(f"{tag}: reward.json has no score for milestone(s) {', '.join(absent)}")
                 room = result.clean_room or {}
                 if room.get("lost"):
                     clean_lost = room["lost"]
                 elif room.get("error"):
-                    details.append(f"run {run + 1}: clean room: {room['error']}")
+                    details.append(f"{tag}: clean room: {room['error']}")
                 if result.error:
-                    details.append(f"run {run + 1}: {result.error}")
+                    details.append(f"{tag}: {result.error}")
                 elif solve.exit_code != 0:
-                    details.append(f"run {run + 1}: solve.sh exited {solve.exit_code}")
+                    details.append(f"{tag}: solve.sh exited {solve.exit_code}")
             except SandboxError as exc:
                 oracle_rewards.append(0.0)
-                details.append(f"run {run + 1}: {exc}")
+                details.append(f"{tag}: {exc}")
             finally:
                 runtime.close()
         passed = [r >= 1.0 - 1e-9 for r in oracle_rewards]
@@ -326,6 +334,9 @@ def dynamic_checks(task: Task, cfg: ForgeConfig, images: ImageCache,
         else:
             checks.append(Check("oracle", FAIL, f"oracle does not pass: rewards {oracle_rewards}. "
                                 + "; ".join(details)[-1500:]))
+        if seeds and all(r >= 1.0 - 1e-9 for r in oracle_rewards):
+            checks.append(Check("seeds", PASS, f"the reference solution passes on {len(seeds)} episode seeds "
+                                f"({', '.join(map(str, seeds))}); each episode gets its own"))
         if clean_lost:
             what = ", ".join(clean_lost)
             checks.append(Check("clean-room", FAIL, f"the reference solution passes ({what}) only in its own container, "
