@@ -16,6 +16,10 @@ def validate(project: str = ProjectOpt, overrides: Optional[list[str]] = SetOpt,
              task: Optional[list[str]] = typer.Option(None, "--task", "-t", help="Only these task ids."),
              no_docker: bool = typer.Option(False, "--no-docker", help="Static checks only (fast, no containers)."),
              no_cache: bool = typer.Option(False, "--no-cache", help="Re-run every Docker check."),
+             harbor: bool = typer.Option(False, "--harbor", help="Also check that Harbor reads and lints each "
+                                         "task like forge (needs: pip install harbor)."),
+             harbor_run: bool = typer.Option(False, "--harbor-run", help="Also run Harbor's oracle and nop agents "
+                                             "with Harbor's harness (implies --harbor; slow)."),
              as_json: bool = typer.Option(False, "--json", help="Print the full report as JSON.")):
     """Check every task: layout, image build, oracle passes, doing nothing fails, no leaks, no train/test overlap."""
     from ..env.docker import docker_available
@@ -32,6 +36,8 @@ def validate(project: str = ProjectOpt, overrides: Optional[list[str]] = SetOpt,
         fail("--split must be train or test")
     with console.status("validating tasks (building images, running oracles)..."):
         report = validate_tasks(cfg, splits=splits, docker=not no_docker, only=set(task) if task else None)
+    if harbor or harbor_run:
+        _harbor_checks(cfg, report, run=harbor_run)
     out = cfg.cache_dir / "validation.json"
     report.save(out)
     if as_json:
@@ -60,6 +66,29 @@ def validate(project: str = ProjectOpt, overrides: Optional[list[str]] = SetOpt,
     if any(t.status == "invalid" for t in report.tasks) or report.load_errors:
         raise typer.Exit(1)
 
+
+
+def _harbor_checks(cfg: Any, report: Any, run: bool) -> None:
+    """Add Harbor's view of every validated task to the report (a failed check makes the task invalid)."""
+    from ..services import load_tasks
+    from ..tasks.harbor import HarborMissing, read_and_lint, run_checks
+    from ..tasks.validate import FAIL, INVALID
+    tasks = {(t.split, t.id): t for split in ("train", "test") for t in load_tasks(cfg, split)}
+    allowed = set(cfg.validation.harbor_allow_lint)
+    try:
+        with console.status("checking the tasks with Harbor ..."):
+            for record in report.tasks:
+                task = tasks.get((record.split, record.task_id))
+                if task is None:
+                    continue
+                found = read_and_lint(task, allowed)
+                if run and not any(c.status == FAIL for c in found):
+                    found += run_checks(task)
+                record.checks.extend(found)
+                if any(c.status == FAIL for c in found):
+                    record.status = INVALID
+    except HarborMissing as exc:
+        fail(str(exc))
 
 
 def audit(project: str = ProjectOpt, overrides: Optional[list[str]] = SetOpt,

@@ -7,6 +7,10 @@
   remote Docker host guide replaces it.
 
 ### Added
+* **`forge validate --harbor` / `--harbor-run`**: Harbor's own task model must read each task like forge, its
+  linter may find only `validation.harbor_allow_lint` rules, and (with `--harbor-run`) Harbor's harness must
+  give its oracle agent 1 and its nop agent 0 on every open milestone; a failure makes the task invalid. New
+  extra `terminal-forge-rl[harbor]`. See docs/harbor-compatibility.md.
 * **`forge import`**: other agents' trajectories (terminus-2: OpenThoughts-Agent, Nemotron and LiteCoder terminal
   corpora...) as forge warm-up rows, from files or Hugging Face ids. Batches become `run_command` calls, a
   standalone `cd` is carried forward, stateful or interactive trajectories are dropped, and anything whose task
