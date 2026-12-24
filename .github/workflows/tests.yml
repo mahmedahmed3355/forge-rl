@@ -35,7 +35,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -e ".[dev]" harbor
-      - run: pytest tests/test_harbor_contract.py -q
+      - run: pytest tests/test_harbor_contract.py tests/test_validate_harbor.py -q
 
   fast:
     runs-on: ubuntu-latest

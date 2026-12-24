@@ -36,6 +36,8 @@ train = [
 # TRL pins the vLLM versions its GRPO trainer is tested with (currently >=0.23,<0.36).
 vllm = ["trl[vllm]>=1.20"]
 dev = ["pytest>=8"]
+# forge validate --harbor: Harbor's own task model, linter and harness.
+harbor = ["harbor"]
 all = ["terminal-forge-rl[train,vllm,dev]"]
 
 [project.scripts]

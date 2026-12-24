@@ -69,6 +69,7 @@ run that is already in progress.
 | `allow_unverified` | `false` | Use tasks that have no `solution/solve.sh`. |
 | `similarity_threshold` | `0.85` | Character 5-gram Jaccard similarity between a test and a train instruction that counts as contamination. |
 | `use_cache` | `true` | Reuse passing results for unchanged tasks (`.forge/validation_cache.json`). |
+| `harbor_allow_lint` | `[unpinned-image, shared-verifier]` | Harbor lint rules a task may break under `forge validate --harbor` (recommendations, not errors). |
 
 ## calibration
 

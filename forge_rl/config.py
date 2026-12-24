@@ -109,6 +109,8 @@ class ValidationConfig:
     allow_unverified: bool = False     # keep tasks without solution/solve.sh
     similarity_threshold: float = 0.85 # train/test instruction overlap that counts as contamination
     use_cache: bool = True
+    # forge validate --harbor: Harbor lint rules a task may break (recommendations, not errors)
+    harbor_allow_lint: list[str] = field(default_factory=lambda: ["unpinned-image", "shared-verifier"])
 
 
 @dataclass

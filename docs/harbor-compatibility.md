@@ -36,3 +36,24 @@ memory, verifier mode and artifacts.
 Harbor's linter also recommends pinning base images to a digest (`unpinned-image`) and using a separate
 verifier (`shared-verifier`). The examples keep readable tags and show both verifier modes; for real
 training sets, follow both recommendations.
+
+## Checking your own tasks with Harbor
+
+```bash
+pip install "terminal-forge-rl[harbor]"
+forge validate --harbor          # Harbor reads and lints every task like forge
+forge validate --harbor-run      # and Harbor's harness runs its oracle and nop agents (slow)
+```
+
+`--harbor` adds checks to the validation report: Harbor's own task model and forge's loader must agree on
+timeouts, users, working directory, network, memory, verifier mode and artifacts, and Harbor's linter may
+find only the rules in `validation.harbor_allow_lint` (default: `unpinned-image` and `shared-verifier`,
+which are recommendations). `--harbor-run` also runs `harbor run -a oracle` and `-a nop` on each task: the
+oracle must score 1 and nop 0 on every milestone the task still asks for (on the reward, without
+milestones). A failed check makes the task invalid, so CI catches a task that would score differently under
+Harbor. With both passing, anyone can run their own Harbor agent on the tasks
+(`harbor run -p <task> -a <agent> -m <model>`) and get the per-milestone scores forge would give, without
+forge's extra integrity checks (clean room, honeypots, process and file checks).
+
+Harbor's local Docker environment refuses `network_mode = "no-network"` on hosts where it cannot enforce
+it; on such a host `--harbor-run` reports that error. GitHub's runners enforce it.
