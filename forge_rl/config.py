@@ -142,6 +142,9 @@ class WarmupConfig:
     batch_size: int = 1
     gradient_accumulation_steps: int = 8
     assistant_only_loss: bool = True
+    # A JSONL file of SFT rows (forge import): the warm-up trains on it instead of collecting
+    # demonstrations, and runs unless enabled is false.
+    data: str | None = None
 
 
 @dataclass

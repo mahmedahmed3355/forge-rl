@@ -7,6 +7,11 @@
   remote Docker host guide replaces it.
 
 ### Added
+* **`forge import`**: other agents' trajectories (terminus-2: OpenThoughts-Agent, Nemotron and LiteCoder terminal
+  corpora...) as forge warm-up rows, from files or Hugging Face ids. Batches become `run_command` calls, a
+  standalone `cd` is carried forward, stateful or interactive trajectories are dropped, and anything whose task
+  overlaps a benchmark (`--against`, word 8-gram containment) or holds a canary is dropped and reported.
+  `warmup.data` trains the warm-up on the result. See docs/import.md.
 * **`forge experiment`** (`plan`, `check`, `run`, `status`): a study of several runs (arms × seeds) from one
   YAML file. Checks the machine first (Docker, GPUs, disk, every arm's config, tasks, held-out projects), runs
   every arm with the normal pipeline and continues where it stopped, shares one baseline when the arms

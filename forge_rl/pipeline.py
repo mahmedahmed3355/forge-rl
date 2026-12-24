@@ -330,6 +330,8 @@ def _warmup_wanted(cfg: ForgeConfig, run: Run) -> tuple[bool, str]:
     setting = str(cfg.warmup.enabled).lower()
     if setting == "false":
         return False, "disabled in config"
+    if cfg.warmup.data:
+        return True, f"imported data ({cfg.warmup.data})"
     if setting == "true":
         return True, "enabled in config"
     calib = run.state.get("calibration", {})
@@ -352,6 +354,24 @@ def stage_warmup(cfg: ForgeConfig, run: Run, ctx: Context) -> str:
         run.save()
         raise _Skip(reason)
     out = run.dir / "warmup"
+    if cfg.warmup.data:
+        from .importers import read_sft_rows
+        data = cfg.resolve(cfg.warmup.data)
+        if not data.is_file():
+            raise StageError(f"warmup.data: no file at {data} (make it with forge import)")
+        rows = read_sft_rows(data)
+        if not rows:
+            raise StageError(f"warmup.data: {data} has no rows")
+        extra = cfg.chat_template_kwargs()
+        if extra:
+            rows = [{**row, "chat_template_kwargs": extra} for row in rows]
+        ctx.release()
+        adapter = run_sft(cfg, rows, run.state["model"], out / "sft", log=ctx.log)
+        merged = merge_adapter(run.state["model"], adapter, out / "merged")
+        run.state["policy_base"] = str(merged)
+        run.state["warmup"] = {"ran": True, "reason": reason, "source": str(data), "examples": len(rows)}
+        run.save()
+        return f"SFT on {len(rows)} imported trajectories ({data.name})"
     tasks = [t for t in run.tasks("train")]
     teacher = make_teacher_policy(cfg)
     trajectories = read_jsonl(out / "trajectories.jsonl")
