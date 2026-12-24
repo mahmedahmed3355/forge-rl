@@ -60,3 +60,52 @@ and the training time in GPU-hours, so improvements can be weighed against their
   score.
 * Read some trajectories (`eval/*.trajectories.jsonl`) of newly solved tasks and check the reward-hacking
   section before trusting a jump.
+
+## Experiment files
+
+When a study is several runs (arms × seeds), describe it once and let `forge experiment` run it:
+
+```yaml
+# experiments/first-run.yaml
+name: first-run
+project: ..                       # the project folder (forge.yaml, tasks/), relative to this file
+set:                              # shared by every run (the same keys as -s)
+  model.name: Qwen/Qwen3-4B
+  reward.clean_room: check
+  reward.honeypots: true
+arms:                             # what each run changes
+  outcome: {reward.milestones: all}     # 1 only when every milestone passes
+  mean: {reward.milestones: mean}
+  gated: {reward.milestones: gated}
+seeds: [1, 2, 3]                  # optional; one run per arm and seed
+held_out:                         # optional: other validated project folders
+  ai-code-eval: ../../ai-code-evaluation-benchmarks/forge-project
+preflight: {min_gpus: 1, min_disk_gb: 100}
+```
+
+```bash
+forge experiment plan experiments/first-run.yaml     # the runs and their settings; runs nothing
+forge experiment check experiments/first-run.yaml    # Docker, GPUs, disk, configs, tasks, held-out projects
+forge experiment run experiments/first-run.yaml      # everything; run it again to continue after a stop
+forge experiment status experiments/first-run.yaml   # where each run stands, and the results so far
+```
+
+* Every run is a normal `forge run` (`runs/<name>-<arm>[-s<seed>]`), so `forge status`, `forge report` and
+  `forge compare` work on it. `run` first runs the checks and starts nothing if one fails; running it again
+  skips every finished stage and evaluation, so a machine that went away costs only the stage it was in.
+* **One baseline.** When the arms differ only in training settings (`train.*`, `warmup.*`, `calibration.*`,
+  `reward.milestones`, `reward.shaping`), the first run evaluates the base model and the others reuse it.
+  `reward.milestones` changes an episode's mean reward, not pass@k (an episode passes when every milestone
+  passes, in every mode) or milestone progress, which is what the summary compares. `share_baseline: false`
+  turns this off.
+* **Held-out projects** are evaluated with `forge eval`: the base model once, then each run's final model.
+  Validate them first (`forge validate --project <dir>`); `check` says so if one is not.
+* `--arm NAME` runs only some arms; `--no-gpu` runs on the CPU (a smoke test with a tiny model).
+* The summary (`<experiment>/summary.md` next to the file, and `summary.json`) has one row per run:
+  baseline and final pass@1, pass@1 on test tasks whose combination of domains is seen / unseen in
+  training, milestone progress, the share of final-evaluation episodes with a reward-hacking flag, and
+  pass@1 on each held-out project.
+
+On a fresh GPU machine, `scripts/gpu-vm-setup.sh` installs Docker, the NVIDIA container toolkit and
+forge-rl (read it before you run it). It needs a full VM with an NVIDIA driver: Docker does not run inside
+most GPU *containers* (RunPod pods, Vast container instances).

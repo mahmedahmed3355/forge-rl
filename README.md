@@ -329,7 +329,8 @@ Replay inside GRPO with off-policy correction is next; see [docs/replay.md](docs
 
 Every run measures the base model, the warm-up model (when warm-up ran), every checkpoint and the final
 adapter on the same held-out tasks. For seeds and ablations (GRPO vs SFT-only, with or without warm-up,
-group size, KL, tools), run several configurations and line them up with `forge compare`; see
+group size, KL, tools), run several configurations and line them up with `forge compare`, or describe the
+whole study in one file and let `forge experiment run` run, continue and summarise it; see
 [docs/experiments.md](docs/experiments.md).
 
 ## Documentation

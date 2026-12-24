@@ -9,7 +9,7 @@ from __future__ import annotations
 import typer
 
 from .. import __version__
-from . import agent, project, runs, tasks, traj
+from . import agent, experiment, project, runs, tasks, traj
 from ._common import console
 
 __all__ = ["app", "console", "main"]
@@ -41,6 +41,7 @@ app.command("try")(agent.try_cmd)
 app.command("serve")(agent.serve)
 app.add_typer(tasks.tasks_app, name="tasks")
 app.add_typer(traj.traj_app, name="traj")
+app.add_typer(experiment.experiment_app, name="experiment")
 app.command("version")(project.version)
 
 
