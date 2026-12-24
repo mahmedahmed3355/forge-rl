@@ -89,11 +89,15 @@ def test_audit_runs_mutants(tmp_path):
     assert by_name["mutant:wrong-max"].milestones == {"sum": 1.0, "max": 0.0}
     assert by_name["mutant:uses-steps"].milestones == {"sum": 1.0, "max": 0.0}   # called a step of /solution
     assert all(not p.survived for p in result.mutants) and len(result.mutants) == 3
+    [alone] = audit_tasks(tasks, cfg, ImageCache(), probes=("mutants",))
+    assert alone.verdict == "robust" and len(alone.probes) == 3
 
     # the tests strip whitespace, so this "wrong" answer passes: a gap the mutant now records
     add_mutant(root, "padded-max", f"set -e\n{SUM}\n{MAX}\nsed -i 's/^/   /' /app/max.txt",
                "# forge-mutant: must-fail max")
     tasks = load_split(cfg.train_dir, "train")[0]
+    [alone] = audit_tasks(tasks, cfg, ImageCache(), probes=("mutants",))       # --probe mutants
+    assert alone.verdict == "weak"
     [result] = audit_tasks(tasks, cfg, ImageCache(), probes=("nop", "mutants"))
     assert result.verdict == "weak"
     assert any("mutant:padded-max survived (passes max" in note for note in result.notes)

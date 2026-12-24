@@ -272,7 +272,8 @@ def _milestone_verdict(audit: TaskAudit, cfg: ForgeConfig, oracle_failed: bool) 
 def _verdict(audit: TaskAudit, cfg: ForgeConfig, oracle_failed: bool) -> str:
     """The generic probes' verdict, then the mutants: one that survives makes the task weak, and one that
     cannot run (a bad header, a crash of the sandbox) keeps it from being called robust."""
-    verdict = _probe_verdict(audit, cfg, oracle_failed)
+    only_mutants = bool(audit.mutants) and not audit.shortcuts      # forge audit --probe mutants
+    verdict = "robust" if only_mutants and not oracle_failed else _probe_verdict(audit, cfg, oracle_failed)
     for mutant in audit.mutants:
         if mutant.survived:
             audit.notes.append(f"{mutant.probe} survived ({', '.join(mutant.survived)}; {mutant.expected})")
