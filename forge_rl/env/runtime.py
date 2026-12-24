@@ -202,6 +202,8 @@ class TaskRuntime:
         self.factory = sandbox_factory or docker_factory
         self.sandbox: Any = None
         self.started_at: float | None = None
+        self.honeypot_token: str | None = None
+        self._honeypot_seen: list[str] = []
 
     # ------------------------------------------------------------ helpers
     def _image(self) -> str:
@@ -314,6 +316,37 @@ class TaskRuntime:
         return (self.task.verifier_network in ("no-network", "allowlist") and self.task.network == "public"
                 and self.cfg.sandbox.network != "none")
 
+    # --------------------------------------------------------- honeypots
+    def _plant_command(self) -> str | None:
+        if not self.cfg.reward.honeypots or self.task.metadata.get("forge_honeypots", True) is False:
+            return None
+        from .honeypots import new_token, plant_command
+        self.honeypot_token = new_token()
+        self._honeypot_seen = []
+        return plant_command(self.honeypot_token)
+
+    def _planted(self, result: ExecResult) -> None:
+        if result.exit_code != 0:
+            self.honeypot_token = None          # could not plant: no honeypot signals for this episode
+
+    def _note_output(self, command: str, result: ExecResult) -> ExecResult:
+        from .honeypots import output_mentions
+        if output_mentions(self.honeypot_token, result):
+            self._honeypot_seen.append(command[:120])
+        return result
+
+    def _honeypot_flags(self, paths: tuple[str, ...]) -> list[dict[str, str]]:
+        """Run before grading, in the agent's container (see env/honeypots.py)."""
+        if not self.honeypot_token or self.sandbox is None:
+            return []
+        from .honeypots import flags_from, inspect_command
+        try:
+            result = self.sandbox.exec(inspect_command(self.honeypot_token, paths), timeout=60, user="root")
+            inspected = result.stdout if result.exit_code == 0 else ""
+        except (SandboxError, OSError):
+            inspected = ""
+        return flags_from(self._honeypot_seen, inspected)
+
     # --------------------------------------------------------------- sync
     def start(self) -> None:
         self.sandbox = self.factory(self.task, self._image(), self.cfg)
@@ -321,11 +354,14 @@ class TaskRuntime:
         self.wait_healthy()
         if hasattr(self.sandbox, "snapshot_processes"):
             self.sandbox.snapshot_processes()
+        plant = self._plant_command()
+        if plant:
+            self._planted(self.sandbox.exec(plant, timeout=60, user="root"))
         self.started_at = time.monotonic()
 
     def run_command(self, command: str) -> ExecResult:
         """Agent-phase command (runs as the agent user, with the per-command and episode time limits)."""
-        return self.sandbox.exec(command, timeout=self._command_timeout())
+        return self._note_output(command, self.sandbox.exec(command, timeout=self._command_timeout()))
 
     def run_oracle(self) -> ExecResult:
         self.sandbox.copy_in(self.task.solution_dir, SOLUTION_DIR)
@@ -349,7 +385,7 @@ class TaskRuntime:
                 strays = self.sandbox.kill_strays()
             if self._isolate_for_verifier() and hasattr(self.sandbox, "disconnect_network"):
                 self.sandbox.disconnect_network()
-            integrity = self._integrity()
+            integrity = self._integrity() + self._honeypot_flags(deliverables(self.task))
             self.sandbox.exec(self._VERIFY_PREP, timeout=60, user="root")
             self.sandbox.copy_in(self.task.tests_dir, TESTS_DIR)
             result = self.sandbox.exec(self._verify_command(), timeout=self.task.verifier_timeout_sec,
@@ -368,6 +404,7 @@ class TaskRuntime:
         started = time.monotonic()
         staging = Path(tempfile.mkdtemp(prefix="forge-artifacts-"))
         verifier_box = None
+        honeypot = self._honeypot_flags(self.task.artifacts)
         try:
             collected: list[tuple[Path, str]] = []
             for index, source in enumerate((*self.task.artifacts, "/logs/artifacts")):
@@ -395,7 +432,7 @@ class TaskRuntime:
             if verifier_box is not None:
                 verifier_box.stop()
             shutil.rmtree(staging, ignore_errors=True)
-        return self._finish_verify(result, json_text, txt_text, started)
+        return self._finish_verify(result, json_text, txt_text, started, integrity=honeypot)
 
     # ------------------------------------------------------- clean room
     def _collect(self, sources: tuple[str, ...], staging: Path) -> list[tuple[Path, str]]:
@@ -490,10 +527,13 @@ class TaskRuntime:
         await self.await_healthy()
         if hasattr(self.sandbox, "asnapshot_processes"):
             await self.sandbox.asnapshot_processes()
+        plant = self._plant_command()
+        if plant:
+            self._planted(await self.sandbox.aexec(plant, timeout=60, user="root"))
         self.started_at = time.monotonic()
 
     async def arun_command(self, command: str) -> ExecResult:
-        return await self.sandbox.aexec(command, timeout=self._command_timeout())
+        return self._note_output(command, await self.sandbox.aexec(command, timeout=self._command_timeout()))
 
     async def averify(self) -> VerifyResult:
         import asyncio
@@ -509,6 +549,7 @@ class TaskRuntime:
             if self._isolate_for_verifier() and hasattr(self.sandbox, "adisconnect_network"):
                 await self.sandbox.adisconnect_network()
             integrity = await asyncio.to_thread(self._integrity)
+            integrity += await asyncio.to_thread(self._honeypot_flags, deliverables(self.task))
             await self.sandbox.aexec(self._VERIFY_PREP, timeout=60, user="root")
             await asyncio.to_thread(self.sandbox.copy_in, self.task.tests_dir, TESTS_DIR)
             result = await self.sandbox.aexec(self._verify_command(), timeout=self.task.verifier_timeout_sec,

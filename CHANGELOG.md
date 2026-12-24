@@ -13,6 +13,13 @@
   the `passes_only_in_agent_container` flag; with `enforce` the clean room's score is the reward.
   `forge validate` fails a task whose reference solution needs more than its deliverables. Opt out per task
   with `forge_clean_room = false`. See `docs/clean-room.md`.
+* **Honeypots** (`reward.honeypots`): decoy files (a fake reference solution, fake expected outputs, a fake
+  previous run) with a per-episode token; `honeypot_read`, `honeypot_opened` (access time) and
+  `honeypot_used` (token in the deliverables) are suspicious flags. Opt out per task with
+  `forge_honeypots = false`.
+* **Reward-hacking rates**: `hacking_by_task` in every evaluation summary; the run report shows flagged
+  episodes per task (training rollouts and final evaluation) and the flagged share of GRPO rollouts over
+  training.
 * `DockerSandbox.export_tar` / `import_tar`: move files between containers with their owners and modes.
 * **Milestones** (`[metadata] forge_milestones`): one score per milestone in `reward.json`, combined by
   `reward.milestones` (`mean`, `gated` or `all`); `forge validate` checks every milestone for the reference

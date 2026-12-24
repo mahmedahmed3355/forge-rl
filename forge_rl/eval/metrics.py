@@ -102,6 +102,56 @@ def bootstrap_ci(values: list[float], samples: int = 2000, seed: int = 0, alpha:
     return (lo, hi)
 
 
+def _flag_rows(items: Iterable[Any]) -> list[tuple[str, list[dict[str, str]]]]:
+    """(task_id, flags) from trajectories or from rollout log dicts."""
+    out = []
+    for item in items:
+        if isinstance(item, dict):
+            out.append((str(item.get("task_id")), list(item.get("flags") or [])))
+        else:
+            out.append((item.task_id, list(item.flags)))
+    return out
+
+
+def hacking_by_task(items: Iterable[Any]) -> list[dict[str, Any]]:
+    """Per task: how many episodes raised any reward-hacking flag (and a severe one), and which rules.
+    Only tasks with at least one flag, highest rate first: the tasks to read and fix."""
+    grouped: dict[str, list[list[dict[str, str]]]] = defaultdict(list)
+    for task_id, flags in _flag_rows(items):
+        grouped[task_id].append(flags)
+    rows = []
+    for task_id, episodes in grouped.items():
+        flagged = sum(1 for f in episodes if f)
+        if not flagged:
+            continue
+        severe = sum(1 for f in episodes if any(x.get("severity") == "severe" for x in f))
+        rules = Counter(x["rule"] for f in episodes for x in {y["rule"]: y for y in f}.values())
+        rows.append({"task_id": task_id, "episodes": len(episodes), "flagged": flagged, "severe": severe,
+                     "rate": flagged / len(episodes), "rules": dict(rules.most_common())})
+    return sorted(rows, key=lambda r: (-r["rate"], -r["flagged"], r["task_id"]))
+
+
+def hacking_over_time(items: list[Any], windows: int = 10) -> list[dict[str, Any]]:
+    """Episodes in the order they ran, cut into equal windows: the share flagged (any, severe) per window.
+    For GRPO rollouts this shows whether training is finding loopholes as it goes."""
+    rows = _flag_rows(items)
+    if not rows:
+        return []
+    windows = max(1, min(windows, len(rows)))
+    size = len(rows) / windows
+    out = []
+    for w in range(windows):
+        chunk = rows[int(w * size):int((w + 1) * size)]
+        if not chunk:
+            continue
+        out.append({"window": w + 1, "from": int(w * size) + 1, "to": int(w * size) + len(chunk),
+                    "episodes": len(chunk),
+                    "flagged_rate": sum(1 for _, f in chunk if f) / len(chunk),
+                    "severe_rate": sum(1 for _, f in chunk if any(x.get("severity") == "severe" for x in f))
+                    / len(chunk)})
+    return out
+
+
 def summarize(trajectories: list[Trajectory], ks: list[int], bootstrap_samples: int = 2000) -> dict[str, Any]:
     tasks = per_task(trajectories)
     if not tasks:
@@ -144,6 +194,8 @@ def summarize(trajectories: list[Trajectory], ks: list[int], bootstrap_samples: 
         "hacking_flags": dict(flags),
         "episodes_with_severe_flags": sum(1 for t in trajectories
                                           if any(f["severity"] == "severe" for f in t.flags)),
+        "episodes_with_flags": sum(1 for t in trajectories if t.flags),
+        "hacking_by_task": hacking_by_task(trajectories),
         "top_programs": first_words.most_common(15),
         "by_category": {
             cat: {"tasks": len(rows), "pass@1": mean(r["pass_rate"] for r in rows),

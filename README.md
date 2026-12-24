@@ -176,6 +176,9 @@ The reward is the whole training signal, so forge-rl protects it at every step:
   container from the task's image, so a score that depended on anything else the agent changed (a Python
   start-up hook, a patched library, a leftover process) is flagged (`check`) or lost (`enforce`). See
   [docs/clean-room.md](docs/clean-room.md).
+* **Honeypots** (`reward.honeypots`): decoy files (a fake solution, fake expected outputs) with a token per
+  episode reveal an agent that goes looking for answers; reports show flagged episodes per task and over
+  training.
 * **Verifier audit**: `forge audit` tries to pass each task with non-solutions before you train on it.
 * **One reward policy** (`forge_rl/reward.py`) for training and evaluation: raw verifier reward → clamped →
   security penalty (touching `/logs/verifier`, the reward files or `/solution` scores 0) → final reward,

@@ -27,6 +27,7 @@ def render_md(data: dict[str, Any]) -> str:
                                                              for label in labels) + " |" for k in kinds]
             lines.append("")
     lines += _structure_md(data.get("structure"))
+    lines += _hacking_md(data)
     if data["evals"]:
         lines += ["## Checkpoints", "", "| checkpoint | step | pass@1 |", "|---|---|---|"]
         lines += [f"| {e['label']} | {e['step'] if e['step'] is not None else ''} | {e['pass@1']:.1%} |"
@@ -67,3 +68,33 @@ def _structure_md(structure: dict[str, Any] | None) -> list[str]:
         lines += [f"| {r['task']} | {r['milestone']} | " + " | ".join(_pct(r.get(k)) for k in labels) + " |"
                   for r in structure["milestones"]] + [""]
     return lines
+
+
+def _rules(rules: dict[str, int]) -> str:
+    return ", ".join(f"{k} ({v})" for k, v in list(rules.items())[:4])
+
+
+def _hacking_md(data: dict[str, Any]) -> list[str]:
+    """Reward-hacking flags per task (training rollouts, final evaluation) and over training."""
+    roll = data.get("rollouts") or {}
+    final = data.get("final") or {}
+    over, train_rows, final_rows = roll.get("hacking_over_training") or [], roll.get("hacking_by_task") or [], \
+        final.get("hacking_by_task") or []
+    if not (train_rows or final_rows):
+        return []
+    lines = ["## Reward hacking", "",
+             "Episodes that raised a reward-hacking flag (severe flags zero the reward; suspicious ones, like "
+             "honeypots and clean-room mismatches, are only recorded). Read the trajectories of the tasks at the top.", ""]
+    if over and train_rows:
+        lines += ["During training (GRPO rollouts, in the order they ran):", "",
+                  "| rollouts | flagged | severe |", "|---|---|---|"]
+        lines += [f"| {w['from']}-{w['to']} | {w['flagged_rate']:.0%} | {w['severe_rate']:.0%} |" for w in over]
+        lines.append("")
+    for title, rows in (("Training rollouts by task", train_rows), ("Final evaluation by task", final_rows)):
+        if rows:
+            lines += [f"{title}:", "", "| task | episodes | flagged | severe | rate | flags |", "|---|---|---|---|---|---|"]
+            lines += [f"| {r['task_id']} | {r['episodes']} | {r['flagged']} | {r['severe']} | {r['rate']:.0%} | "
+                      f"{_rules(r['rules'])} |" for r in rows[:15]]
+            lines.append("")
+    return lines
+

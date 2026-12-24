@@ -196,6 +196,9 @@ class RewardConfig:
     # a score that passes only there is flagged); enforce (the clean room's score is the reward).
     # See docs/clean-room.md.
     clean_room: str = "off"
+    # Plant decoy files (a fake reference solution, fake expected outputs, a fake previous run) with a token
+    # per episode; reading, opening or copying one is a suspicious flag. See forge_rl/env/honeypots.py.
+    honeypots: bool = False
 
 
 @dataclass
