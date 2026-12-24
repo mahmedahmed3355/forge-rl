@@ -18,6 +18,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from .model import Task
 
@@ -99,7 +100,7 @@ def checks(task: Task) -> list[tuple[str, str]]:
     return [(name_of(p), problem) for p in task.mutants for problem in expectation(p, task).problems]
 
 
-def coverage(task: Task, results: list | None = None) -> dict:
+def coverage(task: Task, results: list | None = None) -> dict[str, Any]:
     """How well the mutants cover a task, and (with audit results) how many the tests caught.
 
     `by_milestone`: the mutants that name each open milestone in must-fail, and how many of them were caught;
@@ -108,8 +109,9 @@ def coverage(task: Task, results: list | None = None) -> dict:
     mutants were all caught. Without results only the static part is filled in (caught is None)."""
     by_result = {r.probe.removeprefix("mutant:"): r for r in (results or [])}
     open_milestones = [m for m in task.milestones if m not in task.done_milestones]
-    by_milestone = {m: {"mutants": 0, "caught": 0 if results is not None else None} for m in open_milestones}
-    requirements: dict[str, dict] = {}
+    by_milestone: dict[str, dict[str, Any]] = {
+        m: {"mutants": 0, "caught": 0 if results is not None else None} for m in open_milestones}
+    requirements: dict[str, dict[str, Any]] = {}
     ran = caught = 0
     for path in task.mutants:
         name = name_of(path)

@@ -136,7 +136,7 @@ def audit(project: str = ProjectOpt, overrides: Optional[list[str]] = SetOpt,
         for column in ("task", "score", "by milestone (caught/mutants)", "no mutant for", "requirements not caught"):
             cov.add_column(column, overflow="fold")
         for item in sorted(covered, key=lambda r: r.task_id):
-            c = item.coverage
+            c = item.coverage or {}
             score = "-" if c["score"] is None else f"{c['score']:.0%} ({c['caught']}/{c['ran']})"
             per = ", ".join(f"{m} {v['caught']}/{v['mutants']}" for m, v in c["by_milestone"].items()) or "-"
             missed = [r["requirement"] for r in c["requirements"] if r["caught"] is False]
