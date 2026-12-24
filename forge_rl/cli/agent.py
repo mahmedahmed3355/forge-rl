@@ -257,3 +257,49 @@ def learn_dpo_cmd(project: str = ProjectOpt, overrides: Optional[list[str]] = Se
     """Prefer successful attempts over failed attempts of the same task (needs both)."""
     _learn("dpo", project, overrides, model, out, source, max_per_task, merge, dry_run)
 
+
+
+def import_cmd(sources: list[str] = typer.Argument(..., help="Files (.jsonl/.json/.parquet), folders of them, or a "
+                                                         "Hugging Face dataset id (name or name:split)."),
+               out: str = typer.Option(..., "--out", "-o", help="The JSONL file to write (warmup.data)."),
+               fmt: str = typer.Option("terminus-2", "--format", help="The trajectory format of the sources."),
+               against: Optional[list[str]] = typer.Option(None, "--against", help="Task folders that must not leak "
+                                                           "in (repeatable): every benchmark you will report on."),
+               threshold: float = typer.Option(0.5, help="Share of a task's word 8-grams that counts as a leak."),
+               max_turns: int = typer.Option(32, help="Drop trajectories with more commands."),
+               allow_unfinished: bool = typer.Option(False, help="Keep trajectories never marked complete."),
+               min_reward: Optional[float] = typer.Option(None, help="Keep rows whose reward/score/success field "
+                                                          "is at least this (rows without one are dropped)."),
+               limit: Optional[int] = typer.Option(None, help="Stop after this many kept trajectories.")):
+    """Turn another agent's trajectories into warm-up (SFT) rows, minus anything that overlaps your benchmarks."""
+    from ..importers import Guard, ImportProblem, ImportReport, import_rows, read_rows
+    if not against:
+        console.print("[yellow]warning:[/] no --against folders: nothing is checked for overlap with your "
+                      "benchmarks")
+    guard = Guard.from_folders(against or [], threshold=threshold)
+    if against:
+        console.print(f"checking for overlap with {len(guard.tasks)} task(s) in {', '.join(against)}")
+    report = ImportReport()
+    target = Path(out)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_suffix(target.suffix + ".tmp")
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            for source in sources:
+                for row in import_rows(read_rows(source), fmt=fmt, guard=guard, max_turns=max_turns,
+                                       require_complete=not allow_unfinished, min_reward=min_reward,
+                                       limit=limit, report=report):
+                    f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except ImportProblem as exc:
+        tmp.unlink(missing_ok=True)
+        fail(str(exc))
+    tmp.replace(target)
+    summary = report.to_dict()
+    (target.with_suffix(".report.json")).write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    console.print(f"read {summary['read']}, kept [green]{summary['kept']}[/] -> {target}")
+    for reason, count in summary["dropped"].items():
+        console.print(f"  dropped {count}: {reason}")
+    for task, count in summary["contaminated_by_task"].items():
+        console.print(f"  [red]overlap[/] {task}: {count}")
+    console.print(f"[dim]report: {target.with_suffix('.report.json')}; train on it with "
+                  f"-s warmup.data={target}[/]")

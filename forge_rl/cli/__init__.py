@@ -34,7 +34,8 @@ for name, fn in (("init", project.init), ("doctor", project.doctor), ("check-mod
                  ("validate", tasks.validate), ("eval", agent.eval_cmd), ("run", runs.run),
                  ("resume", runs.resume), ("status", runs.status), ("report", runs.report),
                  ("compare", runs.compare), ("export", runs.export), ("cleanup", project.cleanup),
-                 ("audit", tasks.audit), ("failures", runs.failures), ("collect", agent.collect)):
+                 ("audit", tasks.audit), ("failures", runs.failures), ("collect", agent.collect),
+                 ("import", agent.import_cmd)):
     app.command(name)(fn)
 app.add_typer(agent.learn_app, name="learn")
 app.command("try")(agent.try_cmd)

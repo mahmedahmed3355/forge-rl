@@ -89,6 +89,7 @@ run that is already in progress.
 | `attempts_per_task` | `4` | Teacher attempts per training task. |
 | `epochs`, `learning_rate`, `max_length`, `batch_size`, `gradient_accumulation_steps` | `2`, `1e-4`, `16384`, `1`, `8` | SFT hyper-parameters (LoRA, then merged into the weights). |
 | `assistant_only_loss` | `true` | Train only on the agent's own tokens (falls back to the full conversation if the chat template cannot mark them). |
+| `data` | `null` | A JSONL file of warm-up rows made by `forge import`: the warm-up trains on it instead of collecting demonstrations, and runs unless `enabled` is `false`. See [import.md](import.md). |
 
 Only trajectories that passed the real tests, ended normally and carry no severe reward-hacking flag are
 used, at most two (the shortest) per task.
@@ -228,6 +229,7 @@ warmup:
   batch_size: 1
   gradient_accumulation_steps: 8
   assistant_only_loss: true
+  data: null
 train:
   max_steps: 300
   learning_rate: 1.0e-05
