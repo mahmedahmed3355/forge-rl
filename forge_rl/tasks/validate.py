@@ -25,13 +25,13 @@ from typing import Any
 
 from ..config import ForgeConfig
 from ..env.docker import ImageCache, SandboxError
-from ..env.runtime import SandboxFactory, TaskRuntime
+from ..env.runtime import SandboxFactory, TaskRuntime, deliverables
 from .loader import LoadError, load_split
 from .model import Task
 
 PASS, FAIL, WARN, SKIP = "pass", "fail", "warn", "skip"
 VALID, INVALID, UNVERIFIED = "valid", "invalid", "unverified"
-CHECK_VERSION = 3          # 3: milestones; 2: image entrypoints kept, healthchecks, per-phase network
+CHECK_VERSION = 4          # 4: clean room; 3: milestones; 2: image entrypoints kept, healthchecks, per-phase network
 
 
 @dataclass
@@ -288,6 +288,7 @@ def dynamic_checks(task: Task, cfg: ForgeConfig, images: ImageCache,
 
     if task.has_solution:
         details = []
+        clean_lost: list[str] = []
         for run in range(max(1, cfg.validation.oracle_runs)):
             runtime = TaskRuntime(task, cfg, images, factory)
             try:
@@ -301,6 +302,11 @@ def dynamic_checks(task: Task, cfg: ForgeConfig, images: ImageCache,
                 absent = [m for m in task.milestones if m not in result.rewards]
                 if task.milestones and not result.error and "reward" not in result.rewards and absent:
                     details.append(f"run {run + 1}: reward.json has no score for milestone(s) {', '.join(absent)}")
+                room = result.clean_room or {}
+                if room.get("lost"):
+                    clean_lost = room["lost"]
+                elif room.get("error"):
+                    details.append(f"run {run + 1}: clean room: {room['error']}")
                 if result.error:
                     details.append(f"run {run + 1}: {result.error}")
                 elif solve.exit_code != 0:
@@ -320,6 +326,17 @@ def dynamic_checks(task: Task, cfg: ForgeConfig, images: ImageCache,
         else:
             checks.append(Check("oracle", FAIL, f"oracle does not pass: rewards {oracle_rewards}. "
                                 + "; ".join(details)[-1500:]))
+        if clean_lost:
+            what = ", ".join(clean_lost)
+            checks.append(Check("clean-room", FAIL, f"the reference solution passes ({what}) only in its own container, "
+                                "not on its deliverables alone in a fresh one: list everything the tests need in "
+                                "[metadata] forge_deliverables (now: " + ", ".join(deliverables(task)) + "), or set "
+                                "forge_clean_room = false if the task must be graded where the agent worked"))
+        elif cfg.reward.clean_room != "off" and task.has_solution and oracle_rewards and all(
+                r >= 1.0 - 1e-9 for r in oracle_rewards) and task.verifier_mode == "shared" and deliverables(task) \
+                and task.metadata.get("forge_clean_room", True) is not False:
+            checks.append(Check("clean-room", PASS, "the reference solution passes on its deliverables alone ("
+                                + ", ".join(deliverables(task)) + ")"))
         if oracle_time and task.agent_timeout_sec and oracle_time > 0.8 * task.agent_timeout_sec:
             checks.append(Check("timing", WARN, f"oracle needs {oracle_time:.0f}s of a "
                                 f"{task.agent_timeout_sec:.0f}s agent budget"))
@@ -359,7 +376,7 @@ def _status(checks: list[Check], has_solution: bool) -> str:
 def _cache_key(task: Task, cfg: ForgeConfig) -> str:
     v = cfg.validation
     return (f"{CHECK_VERSION}:{task.content_hash}:{v.oracle_runs}:{int(v.check_nop)}:{cfg.sandbox.network}:"
-            f"{cfg.reward.milestones}")
+            f"{cfg.reward.milestones}:{cfg.reward.clean_room}")
 
 
 def _load_cache(path: Path) -> dict[str, Any]:
