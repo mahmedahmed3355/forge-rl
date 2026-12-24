@@ -409,10 +409,12 @@ class TaskRuntime:
         """Agent-phase command (runs as the agent user, with the per-command and episode time limits)."""
         return self._note_output(command, self.sandbox.exec(command, timeout=self._command_timeout()))
 
-    def run_oracle(self) -> ExecResult:
+    def run_oracle(self, script: str = "solve.sh") -> ExecResult:
+        """A script of solution/ (solve.sh, or a mutant such as mutants/hardcoded.sh), as the agent user,
+        with the whole solution folder at /solution."""
         self.sandbox.copy_in(self.task.solution_dir, SOLUTION_DIR)
         timeout = self.task.agent_timeout_sec or 1800.0
-        return self.sandbox.exec(f"bash {shlex.quote(SOLUTION_DIR + '/solve.sh')}", timeout=timeout,
+        return self.sandbox.exec(f"bash {shlex.quote(SOLUTION_DIR + '/' + script)}", timeout=timeout,
                                  env=self.task.solution_env)
 
     def verify(self) -> VerifyResult:

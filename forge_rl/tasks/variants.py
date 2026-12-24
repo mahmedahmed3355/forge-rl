@@ -139,7 +139,7 @@ def make_variants(task: Task, out_dir: Path, *, overwrite: bool = False, dry_run
         if copied.exists():
             shutil.rmtree(copied)
         shutil.copytree(task.solution_dir, copied, symlinks=False,
-                        ignore=shutil.ignore_patterns("solve.sh", *[p.name for p in steps[index:]]))
+                        ignore=shutil.ignore_patterns("solve.sh", "mutants", *[p.name for p in steps[index:]]))
         restore = _last_user(base)
         lines = _seeded_steps(start, index) if task.seed_command else _build_steps(task, start, index)
         dockerfile.write_text(base.rstrip("\n") + "\n" + lines

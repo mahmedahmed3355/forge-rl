@@ -182,6 +182,9 @@ The reward is the whole training signal, so forge-rl protects it at every step:
 * **Honeypots** (`reward.honeypots`): decoy files (a fake solution, fake expected outputs) with a token per
   episode reveal an agent that goes looking for answers; reports show flagged episodes per task and over
   training.
+* **Mutants** (`solution/mutants/*.sh`): task-specific wrong solutions and known exploits, each with what
+  it must fail; `forge audit` runs them and calls the task weak when one survives, so an exploit found once
+  stays caught. See [docs/mutants.md](docs/mutants.md).
 * **Verifier audit**: `forge audit` tries to pass each task with non-solutions before you train on it.
 * **One reward policy** (`forge_rl/reward.py`) for training and evaluation: raw verifier reward → clamped →
   security penalty (touching `/logs/verifier`, the reward files or `/solution` scores 0) → final reward,
@@ -331,7 +334,7 @@ group size, KL, tools), run several configurations and line them up with `forge 
 
 ## Documentation
 
-* [Writing tasks](docs/tasks.md) · [Milestones, variants and splits](docs/milestones.md) · [Clean-room verification](docs/clean-room.md) · [Seeded episodes](docs/seeded-episodes.md) · [Harbor compatibility](docs/harbor-compatibility.md)
+* [Writing tasks](docs/tasks.md) · [Milestones, variants and splits](docs/milestones.md) · [Clean-room verification](docs/clean-room.md) · [Seeded episodes](docs/seeded-episodes.md) · [Mutants](docs/mutants.md) · [Harbor compatibility](docs/harbor-compatibility.md)
 * [Bring your own agent](docs/agents.md) · [Configuration](docs/configuration.md) · [Python API](docs/python-api.md)
 * [Architecture](docs/architecture.md) · [Experiments](docs/experiments.md)
 * [Trajectory store & replay](docs/replay.md)

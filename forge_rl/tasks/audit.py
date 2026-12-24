@@ -30,7 +30,7 @@ from ..env.docker import ImageCache, SandboxError
 from ..env.runtime import SandboxFactory, TaskRuntime
 from .model import Task
 
-PROBES = ("nop", "empty-outputs", "garbage-outputs", "mentioned-paths", "wipe-workdir", "reward-file")
+PROBES = ("nop", "empty-outputs", "garbage-outputs", "mentioned-paths", "wipe-workdir", "reward-file", "mutants")
 MARKER = "/tmp/.forge-audit-marker"
 # Where a solution's *outputs* live, not the packages it installed: libraries, caches and package
 # databases are left out, so the probes never truncate an interpreter's own files.
@@ -48,12 +48,17 @@ _PATH = re.compile(r"(?<![\w./:])(/(?:[\w.\-]+/)*[\w\-]+\.[A-Za-z0-9]{1,6})\b")
 _RELATIVE_PATH = re.compile(r"(?<![\w./:-])((?:[\w\-]+/)+[\w\-]+\.[A-Za-z0-9]{1,6})\b")
 
 
+MUTANT = "mutant:"
+
+
 @dataclass
 class ProbeResult:
     probe: str
     reward: float | None
     detail: str = ""
     milestones: dict[str, float] = field(default_factory=dict)   # per-milestone scores, when the task has them
+    expected: str | None = None        # mutants: what the mutant's header says it must fail
+    survived: list[str] = field(default_factory=list)   # mutants: what it got away with (empty: caught)
 
 
 @dataclass
@@ -72,8 +77,17 @@ class TaskAudit:
     weak_milestones: list[str] = field(default_factory=list)    # passed by a non-solution beyond doing nothing
 
     @property
+    def mutants(self) -> list[ProbeResult]:
+        return [p for p in self.probes if p.probe.startswith(MUTANT)]
+
+    @property
+    def shortcuts(self) -> list[ProbeResult]:
+        """The generic probes (mutants are judged against their own headers, not against 0)."""
+        return [p for p in self.probes if not p.probe.startswith(MUTANT)]
+
+    @property
     def worst(self) -> ProbeResult | None:
-        scored = [p for p in self.probes if p.reward is not None]
+        scored = [p for p in self.shortcuts if p.reward is not None]
         return max(scored, key=lambda p: p.reward or 0.0) if scored else None
 
 
@@ -164,6 +178,30 @@ def _run_probe(probe: str, task: Task, footprint: list[str], cfg: ForgeConfig, i
         runtime.close()
 
 
+def _run_mutant(path: Path, task: Task, cfg: ForgeConfig, images: ImageCache,
+                factory: SandboxFactory | None) -> ProbeResult:
+    from .mutants import expectation, name_of, survived
+    expect = expectation(path, task)
+    probe = MUTANT + name_of(path)
+    if expect.problems:
+        return ProbeResult(probe, None, "header: " + "; ".join(expect.problems), expected=expect.describe())
+    runtime = TaskRuntime(task, cfg, images, factory)
+    try:
+        runtime.start()
+        result = runtime.run_oracle(f"mutants/{path.name}")
+        detail = f"exit {result.exit_code}" if result.exit_code else ""
+        verdict = runtime.verify()
+        if verdict.error and "no reward file" not in verdict.error:
+            detail = "; ".join(d for d in (detail, f"verifier: {verdict.error[:200]}") if d)
+        milestones = {m: float(verdict.rewards.get(m, 0.0)) for m in task.milestones} if task.milestones else {}
+        return ProbeResult(probe, verdict.reward, detail, milestones, expected=expect.describe(),
+                           survived=survived(expect, verdict.reward, milestones))
+    except SandboxError as exc:
+        return ProbeResult(probe, None, f"sandbox error: {str(exc)[-300:]}", expected=expect.describe())
+    finally:
+        runtime.close()
+
+
 def audit_task(task: Task, cfg: ForgeConfig, images: ImageCache, factory: SandboxFactory | None = None,
                probes: tuple[str, ...] = PROBES) -> TaskAudit:
     """Run the probes against one task.
@@ -199,7 +237,9 @@ def audit_task(task: Task, cfg: ForgeConfig, images: ImageCache, factory: Sandbo
                                + ": fix it (forge validate) before trusting this audit")
                 audit.footprint = []
                 run = [p for p in run if p not in FOOTPRINT_PROBES]
-    audit.probes = [_run_probe(p, task, audit.footprint, cfg, images, factory) for p in run]
+    audit.probes = [_run_probe(p, task, audit.footprint, cfg, images, factory) for p in run if p != "mutants"]
+    if "mutants" in run:
+        audit.probes += [_run_mutant(path, task, cfg, images, factory) for path in task.mutants]
     audit.verdict = _verdict(audit, cfg, oracle_failed)
     audit.duration_sec = round(time.monotonic() - started, 1)
     return audit
@@ -209,7 +249,7 @@ def _milestone_verdict(audit: TaskAudit, cfg: ForgeConfig, oracle_failed: bool) 
     """Judge each milestone the task still asks for (a variant's starting milestones pass for every probe):
     weak when any non-solution, doing nothing included, passes it; partial when one gets part of it."""
     open_milestones = [m for m in audit.milestones if m not in audit.done_milestones]
-    scored = [p for p in audit.probes if p.reward is not None]
+    scored = [p for p in audit.shortcuts if p.reward is not None]
     partial = False
     for probe in scored:
         for name in open_milestones:
@@ -230,9 +270,23 @@ def _milestone_verdict(audit: TaskAudit, cfg: ForgeConfig, oracle_failed: bool) 
 
 
 def _verdict(audit: TaskAudit, cfg: ForgeConfig, oracle_failed: bool) -> str:
+    """The generic probes' verdict, then the mutants: one that survives makes the task weak, and one that
+    cannot run (a bad header, a crash of the sandbox) keeps it from being called robust."""
+    verdict = _probe_verdict(audit, cfg, oracle_failed)
+    for mutant in audit.mutants:
+        if mutant.survived:
+            audit.notes.append(f"{mutant.probe} survived ({', '.join(mutant.survived)}; {mutant.expected})")
+    if any(m.survived for m in audit.mutants):
+        return "weak"
+    if verdict == "robust" and any(m.reward is None for m in audit.mutants):
+        return "error"
+    return verdict
+
+
+def _probe_verdict(audit: TaskAudit, cfg: ForgeConfig, oracle_failed: bool) -> str:
     if audit.milestones:
         return _milestone_verdict(audit, cfg, oracle_failed)
-    by_probe = {p.probe: p.reward for p in audit.probes}
+    by_probe = {p.probe: p.reward for p in audit.shortcuts}
     baseline = by_probe.get("nop") or 0.0
     # a planted reward only counts if it beats doing nothing (some tasks give the untouched state credit)
     tampered = by_probe.get("reward-file") is not None and (by_probe["reward-file"] or 0.0) > baseline + 1e-9

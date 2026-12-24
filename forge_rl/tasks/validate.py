@@ -165,6 +165,12 @@ def milestone_checks(task: Task) -> list[Check]:
             checks.append(Check("milestones", FAIL, "forge_milestones must be a non-empty list of names"))
         elif len(set(raw)) != len(raw):
             checks.append(Check("milestones", FAIL, "forge_milestones has duplicates"))
+    from .mutants import checks as mutant_checks
+    for mutant, problem in mutant_checks(task):
+        checks.append(Check("mutants", FAIL, f"solution/mutants/{mutant}.sh: {problem}"))
+    if task.mutants and not task.has_solution:
+        checks.append(Check("mutants", WARN, "mutants without solution/solve.sh: they run, but nothing shows "
+                            "the tests can pass at all"))
     if "forge_seed_command" in meta and task.seed_command is None:
         checks.append(Check("seeds", FAIL, "forge_seed_command must be a non-empty shell command"))
     if "forge_start_steps" in meta and task.start_steps is None:

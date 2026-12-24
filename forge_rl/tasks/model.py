@@ -114,6 +114,12 @@ class Task:
         return self.milestones[:self.milestones.index(start)] if start else ()
 
     @property
+    def mutants(self) -> list[Path]:
+        """solution/mutants/*.sh: wrong solutions and known exploits the tests must catch (forge audit)."""
+        folder = self.solution_dir / "mutants"
+        return sorted(folder.glob("*.sh")) if folder.is_dir() else []
+
+    @property
     def seed_command(self) -> str | None:
         """[metadata] forge_seed_command: run as root when an episode starts, with FORGE_SEED set, to make
         this episode's data. The tests get the same FORGE_SEED (see docs/seeded-episodes.md)."""
