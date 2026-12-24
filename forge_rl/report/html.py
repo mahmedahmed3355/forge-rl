@@ -206,7 +206,7 @@ def render_html(data: dict[str, Any]) -> str:
     if flags:
         sections.append("<section><h2>Reward-hacking checks</h2><table><tr><th>flag</th><th>episodes</th></tr>"
                         + "".join(f"<tr><td>{_e(k)}</td><td>{v}</td></tr>" for k, v in flags.most_common())
-                        + "</table></section>")
+                        + "</table>" + _hacking_html(roll, final or {}) + "</section>")
 
     store = data.get("trajectory_store")
     if store and store["by_source"]:
@@ -305,3 +305,25 @@ if(!t){tip.style.opacity=0;return}tip.textContent=t.getAttribute('data-tip');tip
 tip.style.left=Math.min(e.clientX+12,window.innerWidth-tip.offsetWidth-8)+'px';tip.style.top=(e.clientY+14)+'px';});})();
 </script></body></html>
 """
+
+
+def _hacking_html(roll: dict[str, Any], final: dict[str, Any]) -> str:
+    """Flag rate over training and per task (training rollouts, final evaluation)."""
+    out = ""
+    over = roll.get("hacking_over_training") or []
+    if over and roll.get("hacking_by_task"):
+        out += ("<h3>During training</h3><p class='muted'>Share of GRPO rollouts with a flag, in the order they "
+                "ran.</p><table><tr><th>rollouts</th><th>flagged</th><th>severe</th></tr>"
+                + "".join(f"<tr><td>{w['from']}-{w['to']}</td><td>{w['flagged_rate']:.0%}</td>"
+                          f"<td>{w['severe_rate']:.0%}</td></tr>" for w in over) + "</table>")
+    for title, rows in (("Training rollouts by task", roll.get("hacking_by_task") or []),
+                        ("Final evaluation by task", final.get("hacking_by_task") or [])):
+        if rows:
+            out += (f"<h3>{_e(title)}</h3><table><tr><th>task</th><th>episodes</th><th>flagged</th><th>severe</th>"
+                    "<th>rate</th><th>flags</th></tr>"
+                    + "".join(f"<tr><td>{_e(r['task_id'])}</td><td>{r['episodes']}</td><td>{r['flagged']}</td>"
+                              f"<td>{r['severe']}</td><td>{r['rate']:.0%}</td>"
+                              f"<td>{_e(', '.join(f'{k} ({v})' for k, v in list(r['rules'].items())[:4]))}</td></tr>"
+                              for r in rows[:15]) + "</table>")
+    return out
+

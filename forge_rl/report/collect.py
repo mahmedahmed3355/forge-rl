@@ -9,7 +9,7 @@ from typing import Any
 
 from ..agent.loop import read_jsonl
 from ..eval.failures import failure_summary
-from ..eval.metrics import compare
+from ..eval.metrics import compare, hacking_by_task, hacking_over_time
 
 TRAIN_KEYS = [
     ("reward", "Mean rollout reward", False),
@@ -228,6 +228,9 @@ def collect(run_dir: Path) -> dict[str, Any]:
             "errors": sum(1 for r in rollouts if r.get("error")),
             "latency": _latency(rollouts),
             "reward_mix": _reward_mix(rollouts),
+            "flagged": sum(1 for r in rollouts if r.get("flags")),
+            "hacking_by_task": hacking_by_task(rollouts),
+            "hacking_over_training": hacking_over_time(rollouts),
         },
         "training_cost": {"train_runtime_sec": runtime, "gpus": gpus,
                           "gpu_hours": round(runtime * gpus / 3600, 2) if runtime else None},
