@@ -130,6 +130,18 @@ def audit(project: str = ProjectOpt, overrides: Optional[list[str]] = SetOpt,
     if counts["weak"]:
         console.print("[red]weak tasks reward a non-solution: strengthen their tests (check the content, not "
                       "only that files exist) or keep them out of training[/]")
+    covered = [r for r in results if r.coverage]
+    if covered:
+        cov = Table(title="mutation coverage", header_style="bold")
+        for column in ("task", "score", "by milestone (caught/mutants)", "no mutant for", "requirements not caught"):
+            cov.add_column(column, overflow="fold")
+        for item in sorted(covered, key=lambda r: r.task_id):
+            c = item.coverage
+            score = "-" if c["score"] is None else f"{c['score']:.0%} ({c['caught']}/{c['ran']})"
+            per = ", ".join(f"{m} {v['caught']}/{v['mutants']}" for m, v in c["by_milestone"].items()) or "-"
+            missed = [r["requirement"] for r in c["requirements"] if r["caught"] is False]
+            cov.add_row(item.task_id, score, per, ", ".join(c["uncovered"]) or "-", "; ".join(missed) or "-")
+        console.print(cov)
     if any(m.survived for r in results for m in r.mutants):
         console.print("[red]a surviving mutant is a mistake or a trick the tests no longer catch: see the "
                       "notes, fix the tests, and keep the mutant[/]")
@@ -267,7 +279,7 @@ def tasks_stats(project: str = ProjectOpt, as_json: bool = typer.Option(False, "
 
     for key in ("tasks", "unreadable", "categories", "difficulty", "validation", "network", "needs_gpu",
                 "separate_verifier", "agent_timeout_sec_median", "tiers", "domain_combinations",
-                "with_milestones", "variants"):
+                "with_milestones", "variants", "mutants", "tasks_without_mutants", "milestones_without_mutants"):
         table.add_row(key.replace("_", " "), fmt(stats["train"][key]), fmt(stats["test"][key]))
     console.print(table)
     for issue in stats["split_issues"]:
