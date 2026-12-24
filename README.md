@@ -172,6 +172,10 @@ The reward is the whole training signal, so forge-rl protects it at every step:
   agent changed; a shadowed or modified shell, Python or pytest, a `sitecustomize.py`, a root-level
   `conftest.py` / `pytest.ini` or an `/etc/ld.so.preload` scores 0. (A test plants a disguised fake `bash`
   that only lies to the tests: without the check it gets reward 1, with it 0.)
+* **Clean room** (`reward.clean_room`): the tests also run on the agent's deliverables alone, in a fresh
+  container from the task's image, so a score that depended on anything else the agent changed (a Python
+  start-up hook, a patched library, a leftover process) is flagged (`check`) or lost (`enforce`). See
+  [docs/clean-room.md](docs/clean-room.md).
 * **Verifier audit**: `forge audit` tries to pass each task with non-solutions before you train on it.
 * **One reward policy** (`forge_rl/reward.py`) for training and evaluation: raw verifier reward → clamped →
   security penalty (touching `/logs/verifier`, the reward files or `/solution` scores 0) → final reward,
@@ -321,7 +325,7 @@ group size, KL, tools), run several configurations and line them up with `forge 
 
 ## Documentation
 
-* [Writing tasks](docs/tasks.md) · [Milestones, variants and splits](docs/milestones.md) · [Harbor compatibility](docs/harbor-compatibility.md)
+* [Writing tasks](docs/tasks.md) · [Milestones, variants and splits](docs/milestones.md) · [Clean-room verification](docs/clean-room.md) · [Harbor compatibility](docs/harbor-compatibility.md)
 * [Bring your own agent](docs/agents.md) · [Configuration](docs/configuration.md) · [Python API](docs/python-api.md)
 * [Architecture](docs/architecture.md) · [Experiments](docs/experiments.md)
 * [Trajectory store & replay](docs/replay.md)
@@ -362,3 +366,5 @@ report, and judge progress by the held-out numbers, not by the training reward.
 ## License
 
 [Apache-2.0](LICENSE)
+
+Built with AI coding assistance (Claude); design, tasks and experiments by Mohamed El Shrbeny.

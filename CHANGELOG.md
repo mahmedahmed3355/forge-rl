@@ -7,6 +7,13 @@
   remote Docker host guide replaces it.
 
 ### Added
+* **Clean-room verification** (`reward.clean_room`: `off`, `check`, `enforce`): shared-verifier tasks are
+  graded a second time on the agent's deliverables alone (`[metadata] forge_deliverables`, else the work
+  dir) in a fresh container from the task's image. A score that passes only in the agent's container gets
+  the `passes_only_in_agent_container` flag; with `enforce` the clean room's score is the reward.
+  `forge validate` fails a task whose reference solution needs more than its deliverables. Opt out per task
+  with `forge_clean_room = false`. See `docs/clean-room.md`.
+* `DockerSandbox.export_tar` / `import_tar`: move files between containers with their owners and modes.
 * **Milestones** (`[metadata] forge_milestones`): one score per milestone in `reward.json`, combined by
   `reward.milestones` (`mean`, `gated` or `all`); `forge validate` checks every milestone for the reference
   and for doing nothing, `forge audit` judges each milestone, and eval summaries and the run report show

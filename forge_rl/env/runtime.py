@@ -35,12 +35,14 @@ class VerifyResult:
     duration_sec: float = 0.0
     stray_processes: int = 0            # agent processes killed before the tests ran
     integrity: list[dict[str, str]] = field(default_factory=list)   # grader-toolchain tampering (integrity.py)
+    clean_room: dict[str, Any] | None = None   # the same tests on the deliverables alone, in a fresh container
 
     def to_dict(self) -> dict[str, Any]:
         return {"reward": self.reward, "raw_reward": self.raw_reward, "rewards": self.rewards,
                 "exit_code": self.exit_code, "output_tail": self.output[-4000:],
                 "error": self.error, "duration_sec": round(self.duration_sec, 2),
-                "stray_processes": self.stray_processes, "integrity": self.integrity}
+                "stray_processes": self.stray_processes, "integrity": self.integrity,
+                "clean_room": self.clean_room}
 
 
 def parse_reward(json_text: str | None, txt_text: str | None) -> tuple[float | None, dict[str, float], str | None]:
@@ -157,6 +159,40 @@ def verifier_task(task: Task) -> Task:
                                mcp_servers=())
 
 
+def deliverables(task: Task) -> tuple[str, ...]:
+    """What a clean-room verification carries over: [metadata] forge_deliverables, else the work dir."""
+    declared = task.metadata.get("forge_deliverables")
+    if isinstance(declared, str):
+        declared = [declared]
+    if declared:
+        return tuple(str(p) for p in declared)
+    return (task.workdir,) if task.workdir else ()
+
+
+PASSED = 1.0 - 1e-9
+
+
+def clean_room_mismatch(agent: VerifyResult, clean: VerifyResult) -> list[str]:
+    """Scores that pass in the agent's container but not on its deliverables alone."""
+    names = sorted(set(agent.rewards) | {"reward"}) if agent.rewards else ["reward"]
+    lost = []
+    for name in names:
+        before = agent.reward if name == "reward" and "reward" not in agent.rewards else agent.rewards.get(name, 0.0)
+        after = clean.reward if name == "reward" and "reward" not in clean.rewards else clean.rewards.get(name, 0.0)
+        if before >= PASSED and after < PASSED:
+            lost.append(name)
+    return lost
+
+
+def clean_room_flag(lost: list[str]) -> dict[str, str]:
+    from ..agent.hacking import SUSPICIOUS
+    what = "the reward" if lost == ["reward"] else "milestone(s) " + ", ".join(m for m in lost if m != "reward")
+    return {"rule": "passes_only_in_agent_container", "severity": SUSPICIOUS,
+            "description": f"{what} passed in the agent's container but not on its deliverables alone in a "
+                           "fresh container (something outside the deliverables made the tests pass)",
+            "command": "[clean room] " + ", ".join(lost)}
+
+
 class TaskRuntime:
     def __init__(self, task: Task, cfg: ForgeConfig, images: ImageCache | None = None,
                  sandbox_factory: SandboxFactory | None = None):
@@ -199,6 +235,14 @@ class TaskRuntime:
         from .integrity import integrity_flags
         return integrity_flags(self.sandbox.changed_paths())
 
+    def _clean_room_mode(self) -> str:
+        """off, check (grade twice, flag a mismatch) or enforce (the clean room's score is the reward)."""
+        mode = self.cfg.reward.clean_room
+        if (mode == "off" or self.task.verifier_mode != "shared" or not deliverables(self.task)
+                or self.task.metadata.get("forge_clean_room", True) is False):
+            return "off"
+        return mode
+
     def _should_kill_strays(self) -> bool:
         keep = self.task.metadata.get("forge_keep_processes", False)
         return self.cfg.sandbox.stop_agent_processes and not keep
@@ -231,15 +275,16 @@ class TaskRuntime:
         return SandboxError(f"healthcheck failed {retries} time(s) in a row: "
                             f"{(result.output or f'exit {result.exit_code}').strip()[-500:]}")
 
-    def wait_healthy(self) -> None:
+    def wait_healthy(self, box: Any = None) -> None:
         """Harbor [environment.healthcheck]: retry the command until it exits 0; `retries` consecutive
         failures after the start period fail the environment."""
         if not self.task.healthcheck:
             return
+        box = box or self.sandbox
         command, interval, timeout, start_period, start_interval, retries = self._healthcheck()
         began, failures = time.monotonic(), 0
         while True:
-            result = self.sandbox.exec(command, timeout=timeout, user="root")
+            result = box.exec(command, timeout=timeout, user="root")
             if result.exit_code == 0:
                 return
             in_start = time.monotonic() - began < start_period
@@ -291,6 +336,12 @@ class TaskRuntime:
     def verify(self) -> VerifyResult:
         if self.task.verifier_mode == "separate":
             return self._verify_separate()
+        mode = self._clean_room_mode()
+        if mode == "off":
+            return self._verify_shared()
+        return self._verify_with_clean_room(mode)
+
+    def _verify_shared(self) -> VerifyResult:
         started = time.monotonic()
         strays = 0
         try:
@@ -346,6 +397,77 @@ class TaskRuntime:
             shutil.rmtree(staging, ignore_errors=True)
         return self._finish_verify(result, json_text, txt_text, started)
 
+    # ------------------------------------------------------- clean room
+    def _collect(self, sources: tuple[str, ...], staging: Path) -> list[tuple[Path, str]]:
+        """Deliverables out of the agent's container. Docker keeps them as tar archives, so owners and modes
+        survive (a service started as the agent user can still write its own logs); other sandboxes copy files."""
+        collected: list[tuple[Path, str]] = []
+        for index, source in enumerate(sources):
+            if hasattr(self.sandbox, "export_tar"):
+                archive = staging / f"{index}.tar"
+                if self.sandbox.export_tar(source, archive):
+                    collected.append((archive, source))
+                continue
+            local = self.sandbox.copy_out(source, staging / str(index))
+            if local is not None and local.exists():
+                _sanitize(local)
+                collected.append((local, source))
+        return collected
+
+    def _grade_in_clean_room(self, collected: list[tuple[Path, str]]) -> VerifyResult:
+        """The tests against the deliverables alone: a fresh container from the task's own image (its services
+        and healthcheck included), nothing else the agent did, no process it left running."""
+        started = time.monotonic()
+        box = None
+        try:
+            box = self.factory(self.task, self._image(), self.cfg)
+            box.start()
+            self.wait_healthy(box)
+            for local, source in collected:
+                if local.suffix == ".tar" and hasattr(box, "import_tar"):
+                    box.import_tar(local, source)
+                else:
+                    box.copy_path_in(local, source)
+            if self._isolate_for_verifier() and hasattr(box, "disconnect_network"):
+                box.disconnect_network()
+            box.exec(self._VERIFY_PREP, timeout=60, user="root")
+            box.copy_in(self.task.tests_dir, TESTS_DIR)
+            result = box.exec(self._verify_command(), timeout=self.task.verifier_timeout_sec,
+                              env=self.task.verifier_env, user=self.task.verifier_user or "root")
+            json_text = box.read_file(REWARD_JSON)
+            txt_text = box.read_file(REWARD_TXT)
+        except (SandboxError, OSError) as exc:
+            return VerifyResult(0.0, error=f"sandbox error during clean-room verification: {exc}",
+                                duration_sec=time.monotonic() - started)
+        finally:
+            if box is not None:
+                box.stop()
+        return self._finish_verify(result, json_text, txt_text, started)
+
+    def _verify_with_clean_room(self, mode: str) -> VerifyResult:
+        staging = Path(tempfile.mkdtemp(prefix="forge-clean-room-"))
+        try:
+            try:
+                collected = self._collect(deliverables(self.task), staging)   # before the tests can touch them
+            except (SandboxError, OSError) as exc:
+                return VerifyResult(0.0, error=f"sandbox error while collecting deliverables: {exc}")
+            agent = self._verify_shared()
+            self.close()
+            clean = self._grade_in_clean_room(collected)
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+        infra = bool(clean.error and clean.error.startswith("sandbox error"))
+        lost = [] if infra else clean_room_mismatch(agent, clean)
+        summary = {"mode": mode, "reward": clean.reward, "rewards": clean.rewards, "error": clean.error,
+                   "agent_reward": agent.reward, "lost": lost, "deliverables": list(deliverables(self.task)),
+                   "duration_sec": round(clean.duration_sec, 2)}
+        if mode == "enforce":
+            return dataclasses.replace(clean, integrity=agent.integrity + ([clean_room_flag(lost)] if lost else []),
+                                       stray_processes=agent.stray_processes, clean_room=summary,
+                                       duration_sec=agent.duration_sec + clean.duration_sec)
+        return dataclasses.replace(agent, integrity=agent.integrity + ([clean_room_flag(lost)] if lost else []),
+                                   clean_room=summary, duration_sec=agent.duration_sec + clean.duration_sec)
+
     def close(self) -> None:
         if self.sandbox is not None:
             try:
@@ -377,6 +499,8 @@ class TaskRuntime:
         import asyncio
         if self.task.verifier_mode == "separate":
             return await asyncio.to_thread(self._verify_separate)
+        if self._clean_room_mode() != "off":
+            return await asyncio.to_thread(self._verify_with_clean_room, self._clean_room_mode())
         started = time.monotonic()
         strays = 0
         try:

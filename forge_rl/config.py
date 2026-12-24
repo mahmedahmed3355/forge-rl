@@ -191,6 +191,11 @@ class RewardConfig:
     # Tasks that declare [metadata] forge_milestones and write one score per milestone to reward.json:
     # mean (share passed), gated (share passed in order from the first) or all (1 only when all pass).
     milestones: str = "mean"
+    # Shared verifier: also grade the agent's deliverables ([metadata] forge_deliverables, else the work dir)
+    # alone in a fresh container from the task's image. off; check (the reward stays the agent container's,
+    # a score that passes only there is flagged); enforce (the clean room's score is the reward).
+    # See docs/clean-room.md.
+    clean_room: str = "off"
 
 
 @dataclass
@@ -409,6 +414,8 @@ def _check(cfg: ForgeConfig) -> None:
         raise ConfigError("eval.backend must be auto, vllm, hf or openai")
     if cfg.reward.milestones not in ("mean", "gated", "all"):
         raise ConfigError("reward.milestones must be mean, gated or all")
+    if cfg.reward.clean_room not in ("off", "check", "enforce"):
+        raise ConfigError("reward.clean_room must be off, check or enforce")
 
 
 # --------------------------------------------------------------- hardware

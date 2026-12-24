@@ -123,6 +123,7 @@ penalty, the final reward and the reasons.
 | `penalize_hacking` | `true` | Final reward 0 when the episode touched the grader's files (`/logs/verifier`, reward files) or the reference solution (`/solution`). |
 | `integrity_check` | `true` | Shared verifier: zero the reward when the agent tampered with the grader's tools (Docker-side file diff; see `forge_rl/env/integrity.py`). A task that must change them sets `forge_toolchain_changes_expected = true` in `[metadata]`. |
 | `milestones` | `mean` | For tasks that declare `forge_milestones` and write one score per milestone to `reward.json` (no `reward` key): `mean` (share of milestones passed), `gated` (share passed in order from the first: a later milestone counts only when every earlier one passed) or `all` (1 only when all pass). See [milestones.md](milestones.md). |
+| `clean_room` | `off` | Shared-verifier tasks: also run the tests on the deliverables alone (`[metadata] forge_deliverables`, else the work dir) in a fresh container from the task image. `check` flags a score that passes only in the agent's container (`passes_only_in_agent_container`); `enforce` also makes the clean room's score the reward. See [clean-room.md](clean-room.md). |
 | `shaping` | `[]` | Reward-shaping functions (`module:function` or entry-point names) that add a small delta to the verifier reward; the result is clamped to [0, 1] before the security penalty. `success` and pass@k still come from the verifier. See [agents.md](agents.md#3-reward-shaping-optional). |
 
 ## audit
@@ -252,6 +253,7 @@ reward:
   penalize_hacking: true
   integrity_check: true
   milestones: mean
+  clean_room: off
   shaping: []
 replay:
   enabled: true

@@ -341,6 +341,50 @@ class DockerSandbox:
             raise SandboxError(problem)
         return local_dir / Path(remote_path).name
 
+    def export_tar(self, remote_path: str, tar_file: Path, timeout: float = 300) -> bool:
+        """Save a file or directory of the container as a tar archive that keeps owners and modes (unlike
+        copy_out, nothing is unpacked on this machine), for import_tar into another container. Links and
+        special files are dropped, setuid/setgid cleared. False if the path does not exist."""
+        proc = subprocess.Popen([self.docker, "cp", f"{self.name}:{remote_path}", "-"],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        assert proc.stdout is not None and proc.stderr is not None
+        timer = threading.Timer(timeout, proc.kill)
+        timer.start()
+        problem = None
+        try:
+            with tarfile.open(fileobj=proc.stdout, mode="r|") as source, tarfile.open(tar_file, "w") as out:
+                for member in source:
+                    parts = Path(member.name).parts
+                    if not (member.isfile() or member.isdir()) or member.name.startswith("/") or ".." in parts:
+                        continue
+                    member.mode &= ~0o6000
+                    out.addfile(member, source.extractfile(member) if member.isfile() else None)
+        except tarfile.TarError as exc:
+            problem = f"bad archive from docker cp: {exc}"
+        finally:
+            timer.cancel()
+            stderr = proc.stderr.read().decode(errors="replace")
+            proc.stdout.close()
+            proc.stderr.close()
+            code = proc.wait()
+        if code != 0:
+            if "No such container:path" in stderr or "Could not find the file" in stderr:
+                return False
+            raise SandboxError(f"docker cp out failed: {stderr.strip()[-500:] or f'exit {code}'}")
+        if problem:
+            raise SandboxError(problem)
+        return True
+
+    def import_tar(self, tar_file: Path, remote_path: str, timeout: float = 300) -> None:
+        """Put an export_tar archive back at exactly `remote_path`, with its owners and modes."""
+        parent = str(Path(remote_path).parent)
+        self.exec(f"rm -rf {shlex.quote(remote_path)} && mkdir -p {shlex.quote(parent)}", timeout=60, user="root")
+        with open(tar_file, "rb") as data:
+            proc = subprocess.run([self.docker, "cp", "-a", "-", f"{self.name}:{parent}"], stdin=data,
+                                  capture_output=True, timeout=timeout)
+        if proc.returncode != 0:
+            raise SandboxError(f"docker cp in failed: {proc.stderr.decode(errors='replace').strip()[-500:]}")
+
     def copy_path_in(self, local_path: Path, remote_path: str, timeout: float = 300) -> None:
         """Copy one file or directory to exactly `remote_path` (parents are created)."""
         parent = str(Path(remote_path).parent)
