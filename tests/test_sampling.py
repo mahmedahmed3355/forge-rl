@@ -54,6 +54,7 @@ def test_balanced_weights(tmp_path):
 
 
 def test_sampler_follows_the_weights(tmp_path):
+    pytest.importorskip("torch")                         # the sampler draws with torch (the train extra)
     tasks = family(tmp_path, "big", bugfixes=20) + family(tmp_path, "small")
     weights = balanced_weights(tasks)
     rows = [t.id for t in tasks]
