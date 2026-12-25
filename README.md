@@ -335,7 +335,7 @@ whole study in one file and let `forge experiment run` run, continue and summari
 
 ## Documentation
 
-* [Writing tasks](docs/tasks.md) · [Milestones, variants and splits](docs/milestones.md) · [Clean-room verification](docs/clean-room.md) · [Seeded episodes](docs/seeded-episodes.md) · [Mutants](docs/mutants.md) · [Importing trajectories](docs/import.md) · [Harbor compatibility](docs/harbor-compatibility.md)
+* [Writing tasks](docs/tasks.md) · [Milestones, variants and splits](docs/milestones.md) · [Clean-room verification](docs/clean-room.md) · [Seeded episodes](docs/seeded-episodes.md) · [Mutants and bug-fix tasks](docs/mutants.md) · [Importing trajectories](docs/import.md) · [Harbor compatibility](docs/harbor-compatibility.md)
 * [Bring your own agent](docs/agents.md) · [Configuration](docs/configuration.md) · [Python API](docs/python-api.md)
 * [Architecture](docs/architecture.md) · [Experiments](docs/experiments.md)
 * [Trajectory store & replay](docs/replay.md)

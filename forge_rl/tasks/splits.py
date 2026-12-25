@@ -49,4 +49,5 @@ def describe(tasks: list[Task]) -> dict[str, Any]:
         "domain_combinations": dict(Counter(combination(t) for t in tasks if t.domains).most_common()),
         "with_milestones": sum(1 for t in tasks if t.milestones),
         "variants": sum(1 for t in tasks if t.start_milestone),
+        "bugfixes": sum(1 for t in tasks if t.broken_milestones),
     }

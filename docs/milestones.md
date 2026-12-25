@@ -84,6 +84,9 @@ Rules for the steps (forge enforces the first two):
 Variants are generated: keep them out of git (`tasks/train/*@*/` in `.gitignore`) and regenerate them with
 `--overwrite` after changing the task.
 
+The task's mutants give another kind of generated training task: the finished project with one mistake
+put back in. See [bug-fix tasks](mutants.md#bug-fix-tasks).
+
 ## Compositional splits
 
 With `forge_domains` on every task, the test split can measure whether an agent **combines** skills it

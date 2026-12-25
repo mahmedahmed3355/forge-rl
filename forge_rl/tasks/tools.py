@@ -334,7 +334,7 @@ def task_stats(train_dir: Path, test_dir: Path, validation_report: Path | None =
     out["split_issues"] = split_issues(train_tasks, test_tasks)
     from .mutants import coverage
     for split, tasks in (("train", train_tasks), ("test", test_tasks)):
-        static = {t.id: coverage(t) for t in tasks if t.start_milestone is None}
+        static = {t.id: coverage(t) for t in tasks if not t.generated}
         out[split]["mutants"] = sum(c["mutants"] for c in static.values())
         out[split]["tasks_without_mutants"] = sum(1 for c in static.values() if not c["mutants"])
         out[split]["milestones_without_mutants"] = sum(len(c["uncovered"]) for c in static.values())

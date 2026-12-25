@@ -335,15 +335,19 @@ class TaskRuntime:
 
     def _seed_commands(self, steps: bool = True) -> list[tuple[str, str | None]]:
         """(command, user) to run before the agent starts: the seed command as root, then (seeded variants)
-        the solution steps of the milestones already done, as the agent, then their removal."""
+        the solution steps of the milestones already done, or (seeded bug-fix tasks) the mutant, as the
+        agent, then their removal."""
         out: list[tuple[str, str | None]] = []
         if self.task.seed_command:
             out.append((self.task.seed_command, "root"))
         folder = self.task.start_steps if steps else None
         if folder:
             q = shlex.quote(folder)
+            bugfix = bool(self.task.broken_milestones)
+            if bugfix:      # the mutant runs like forge audit runs it, with the solution at /solution
+                out.append((f"bash {q}/expose.sh", "root"))
             out.append((f'set -e; for step in {q}/steps/*.sh; do bash "$step"; done', None))
-            out.append((f"rm -rf {q}", "root"))
+            out.append((f"rm -rf {q}" + (" /solution" if bugfix else ""), "root"))
         return out
 
     @staticmethod

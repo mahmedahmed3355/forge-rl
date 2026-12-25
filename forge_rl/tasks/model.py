@@ -79,7 +79,8 @@ class Task:
 
     # CrossStack-style metadata (all optional; Harbor ignores [metadata]):
     #   forge_tier = 2, forge_domains = ["backend", "cache"], forge_milestones = ["api", "cache", "deploy"]
-    # A training variant made by `forge tasks variants` also has forge_variant_of and forge_start_milestone.
+    # A training variant made by `forge tasks variants` also has forge_variant_of and forge_start_milestone;
+    # a bug-fix task made by `forge tasks bugfixes` has forge_bugfix_of, forge_mutant and forge_broken_milestones.
     @property
     def milestones(self) -> tuple[str, ...]:
         """Milestones in dependency order: the keys the verifier writes to reward.json, 0 or 1 each."""
@@ -108,10 +109,28 @@ class Task:
         return value if isinstance(value, str) and value in self.milestones else None
 
     @property
+    def broken_milestones(self) -> tuple[str, ...]:
+        """The milestones a bug-fix task's bug breaks (its mutant's must-fail header)."""
+        value = self.metadata.get("forge_broken_milestones")
+        if not isinstance(value, list):
+            return ()
+        return tuple(m for m in self.milestones if m in value)
+
+    @property
     def done_milestones(self) -> tuple[str, ...]:
-        """Milestones already complete when the agent starts (non-empty only for a variant)."""
+        """Milestones already complete when the agent starts: before a variant's start milestone, or before
+        the first milestone a bug-fix task's bug breaks. Empty for an ordinary task."""
         start = self.start_milestone
-        return self.milestones[:self.milestones.index(start)] if start else ()
+        if start:
+            return self.milestones[:self.milestones.index(start)]
+        broken = self.broken_milestones
+        return self.milestones[:self.milestones.index(broken[0])] if broken else ()
+
+    @property
+    def generated(self) -> bool:
+        """Made by forge from another task (a variant or a bug-fix task)."""
+        return bool(self.start_milestone or self.metadata.get("forge_variant_of")
+                    or self.metadata.get("forge_bugfix_of"))
 
     @property
     def mutants(self) -> list[Path]:

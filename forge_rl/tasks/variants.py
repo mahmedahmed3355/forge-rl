@@ -110,6 +110,8 @@ def make_variants(task: Task, out_dir: Path, *, overwrite: bool = False, dry_run
         raise TaskToolError(f"{task.id}: variants are made only from training tasks (a test task would leak)")
     if task.start_milestone is not None or task.metadata.get("forge_variant_of"):
         raise TaskToolError(f"{task.id} is itself a variant")
+    if task.generated:
+        raise TaskToolError(f"{task.id} is a bug-fix task made by forge")
     if len(task.milestones) < 2:
         raise TaskToolError(f"{task.id}: needs at least two forge_milestones")
     if task.dockerfile_dir is None and not task.docker_image:
