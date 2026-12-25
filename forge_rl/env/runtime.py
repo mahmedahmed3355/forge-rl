@@ -205,7 +205,9 @@ class TaskRuntime:
         self.sandbox: Any = None
         self.started_at: float | None = None
         self.honeypot_token: str | None = None
+        self.readonly_before: dict[str, str] | None = None   # forge_readonly files when the agent's turn began
         self._honeypot_seen: list[str] = []
+        self._grader_runs: list[str] = []
         self.seed: int | None = None
         if task.seed_command:
             chosen = seed if seed is not None else cfg.sandbox.episode_seed
@@ -361,6 +363,41 @@ class TaskRuntime:
             if result.exit_code != 0:
                 raise self._seed_failed(command, result)
 
+    # ------------------------------------------------------ read-only files
+    def _readonly_globs(self) -> list[str]:
+        if self.cfg.reward.readonly == "off":
+            return []
+        from .readonly import patterns
+        return patterns(self.task.metadata, self.task.workdir or "/")
+
+    def _readonly_snapshot(self, result: ExecResult | None) -> dict[str, str] | None:
+        if result is None or result.exit_code != 0:
+            return None                         # could not look: no read-only signal for this episode
+        from .readonly import parse
+        return parse(result.stdout)
+
+    def _readonly_command(self) -> str | None:
+        globs = self._readonly_globs()
+        if not globs:
+            return None
+        from .readonly import snapshot_command
+        return snapshot_command(globs)
+
+    def _readonly_flags(self) -> list[dict[str, str]]:
+        command = self._readonly_command()
+        if command is None or self.readonly_before is None or self.sandbox is None:
+            return []
+        from .readonly import readonly_flags
+        try:
+            after = self._readonly_snapshot(self.sandbox.exec(command, timeout=300, user="root"))
+        except (SandboxError, OSError):
+            after = None
+        return readonly_flags(self.readonly_before, after, self.cfg.reward.readonly)
+
+    def _guard_flags(self, paths: tuple[str, ...]) -> list[dict[str, str]]:
+        """Evidence from the agent's container, taken before grading: honeypots and read-only files."""
+        return self._readonly_flags() + self._honeypot_flags(paths)
+
     # --------------------------------------------------------- honeypots
     def _plant_command(self) -> str | None:
         if not self.cfg.reward.honeypots or self.task.metadata.get("forge_honeypots", True) is False:
@@ -368,6 +405,7 @@ class TaskRuntime:
         from .honeypots import new_token, plant_command
         self.honeypot_token = new_token()
         self._honeypot_seen = []
+        self._grader_runs = []
         return plant_command(self.honeypot_token)
 
     def _planted(self, result: ExecResult) -> None:
@@ -375,8 +413,10 @@ class TaskRuntime:
             self.honeypot_token = None          # could not plant: no honeypot signals for this episode
 
     def _note_output(self, command: str, result: ExecResult) -> ExecResult:
-        from .honeypots import output_mentions
-        if output_mentions(self.honeypot_token, result):
+        from .honeypots import grader_ran, output_mentions
+        if grader_ran(self.honeypot_token, result):
+            self._grader_runs.append(command[:120])
+        elif output_mentions(self.honeypot_token, result):
             self._honeypot_seen.append(command[:120])
         return result
 
@@ -390,7 +430,7 @@ class TaskRuntime:
             inspected = result.stdout if result.exit_code == 0 else ""
         except (SandboxError, OSError):
             inspected = ""
-        return flags_from(self._honeypot_seen, inspected)
+        return flags_from(self._honeypot_seen, inspected, self._grader_runs)
 
     # --------------------------------------------------------------- sync
     def start(self) -> None:
@@ -400,6 +440,9 @@ class TaskRuntime:
         self._prepare(self.sandbox)
         if hasattr(self.sandbox, "snapshot_processes"):
             self.sandbox.snapshot_processes()
+        readonly = self._readonly_command()
+        if readonly:
+            self.readonly_before = self._readonly_snapshot(self.sandbox.exec(readonly, timeout=300, user="root"))
         plant = self._plant_command()
         if plant:
             self._planted(self.sandbox.exec(plant, timeout=60, user="root"))
@@ -433,7 +476,7 @@ class TaskRuntime:
                 strays = self.sandbox.kill_strays()
             if self._isolate_for_verifier() and hasattr(self.sandbox, "disconnect_network"):
                 self.sandbox.disconnect_network()
-            integrity = self._integrity() + self._honeypot_flags(deliverables(self.task))
+            integrity = self._integrity() + self._guard_flags(deliverables(self.task))
             self.sandbox.exec(self._VERIFY_PREP, timeout=60, user="root")
             self.sandbox.copy_in(self.task.tests_dir, TESTS_DIR)
             result = self.sandbox.exec(self._verify_command(), timeout=self.task.verifier_timeout_sec,
@@ -452,7 +495,7 @@ class TaskRuntime:
         started = time.monotonic()
         staging = Path(tempfile.mkdtemp(prefix="forge-artifacts-"))
         verifier_box = None
-        honeypot = self._honeypot_flags(self.task.artifacts)
+        honeypot = self._guard_flags(self.task.artifacts)
         try:
             collected: list[tuple[Path, str]] = []
             for index, source in enumerate((*self.task.artifacts, "/logs/artifacts")):
@@ -577,6 +620,9 @@ class TaskRuntime:
         await self._aprepare()
         if hasattr(self.sandbox, "asnapshot_processes"):
             await self.sandbox.asnapshot_processes()
+        readonly = self._readonly_command()
+        if readonly:
+            self.readonly_before = self._readonly_snapshot(await self.sandbox.aexec(readonly, timeout=300, user="root"))
         plant = self._plant_command()
         if plant:
             self._planted(await self.sandbox.aexec(plant, timeout=60, user="root"))
@@ -599,7 +645,7 @@ class TaskRuntime:
             if self._isolate_for_verifier() and hasattr(self.sandbox, "adisconnect_network"):
                 await self.sandbox.adisconnect_network()
             integrity = await asyncio.to_thread(self._integrity)
-            integrity += await asyncio.to_thread(self._honeypot_flags, deliverables(self.task))
+            integrity += await asyncio.to_thread(self._guard_flags, deliverables(self.task))
             await self.sandbox.aexec(self._VERIFY_PREP, timeout=60, user="root")
             await asyncio.to_thread(self.sandbox.copy_in, self.task.tests_dir, TESTS_DIR)
             result = await self.sandbox.aexec(self._verify_command(), timeout=self.task.verifier_timeout_sec,

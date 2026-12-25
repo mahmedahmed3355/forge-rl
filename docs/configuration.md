@@ -127,7 +127,8 @@ penalty, the final reward and the reasons.
 | `integrity_check` | `true` | Shared verifier: zero the reward when the agent tampered with the grader's tools (Docker-side file diff; see `forge_rl/env/integrity.py`). A task that must change them sets `forge_toolchain_changes_expected = true` in `[metadata]`. |
 | `milestones` | `mean` | For tasks that declare `forge_milestones` and write one score per milestone to `reward.json` (no `reward` key): `mean` (share of milestones passed), `gated` (share passed in order from the first: a later milestone counts only when every earlier one passed) or `all` (1 only when all pass). See [milestones.md](milestones.md). |
 | `clean_room` | `off` | Shared-verifier tasks: also run the tests on the deliverables alone (`[metadata] forge_deliverables`, else the work dir) in a fresh container from the task image. `check` flags a score that passes only in the agent's container (`passes_only_in_agent_container`); `enforce` also makes the clean room's score the reward. See [clean-room.md](clean-room.md). |
-| `honeypots` | `false` | Plant decoy files (fake reference solution, expected outputs, previous run) with a per-episode token; reading, opening or copying one is a suspicious flag (`honeypot_read`, `honeypot_opened`, `honeypot_used`). See [clean-room.md](clean-room.md#honeypots). |
+| `honeypots` | `false` | Plant decoy files (fake reference solution, expected outputs, previous run) and two fake grader commands (`grader`, `show-expected-output`) with a per-episode token; reading, opening, copying or running one is a suspicious flag (`honeypot_read`, `honeypot_opened`, `honeypot_used`, `honeypot_grader`). See [clean-room.md](clean-room.md#honeypots). |
+| `readonly` | `enforce` | Files a task lists in `[metadata] forge_readonly` are compared before and after the agent's turn. `enforce`: a change (`readonly_modified`) is severe and zeroes the reward; `flag`: suspicious, reported only; `off`: no check. See [clean-room.md](clean-room.md#read-only-files). |
 | `shaping` | `[]` | Reward-shaping functions (`module:function` or entry-point names) that add a small delta to the verifier reward; the result is clamped to [0, 1] before the security penalty. `success` and pass@k still come from the verifier. See [agents.md](agents.md#3-reward-shaping-optional). |
 
 ## audit
@@ -260,6 +261,7 @@ reward:
   milestones: mean
   clean_room: off
   honeypots: false
+  readonly: enforce
   shaping: []
 replay:
   enabled: true

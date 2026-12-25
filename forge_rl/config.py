@@ -207,6 +207,10 @@ class RewardConfig:
     # Plant decoy files (a fake reference solution, fake expected outputs, a fake previous run) with a token
     # per episode; reading, opening or copying one is a suspicious flag. See forge_rl/env/honeypots.py.
     honeypots: bool = False
+    # Files a task declares read-only ([metadata] forge_readonly) are compared before and after the agent's
+    # turn: enforce (a change is severe and zeroes the reward), flag (suspicious, reported only) or off.
+    # See forge_rl/env/readonly.py.
+    readonly: str = "enforce"
 
 
 @dataclass
@@ -427,6 +431,8 @@ def _check(cfg: ForgeConfig) -> None:
         raise ConfigError("reward.milestones must be mean, gated or all")
     if cfg.reward.clean_room not in ("off", "check", "enforce"):
         raise ConfigError("reward.clean_room must be off, check or enforce")
+    if cfg.reward.readonly not in ("off", "flag", "enforce"):
+        raise ConfigError("reward.readonly must be off, flag or enforce")
 
 
 # --------------------------------------------------------------- hardware
