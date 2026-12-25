@@ -266,8 +266,7 @@ def tasks_variants(task: Optional[list[str]] = typer.Option(None, "--task", "-t"
         missing = sorted(set(task) - {t.id for t in tasks})
         if missing:
             fail(f"not training tasks here: {', '.join(missing)} (variants are never made from test tasks)")
-    sources = [t for t in tasks if len(t.milestones) > 1 and SEPARATOR not in t.path.name
-               and not t.metadata.get("forge_variant_of")]
+    sources = [t for t in tasks if len(t.milestones) > 1 and SEPARATOR not in t.path.name and not t.generated]
     if not sources:
         fail("no training task declares two or more forge_milestones with solution/steps/")
     target = Path(out).expanduser() if out else cfg.train_dir
@@ -286,6 +285,54 @@ def tasks_variants(task: Optional[list[str]] = typer.Option(None, "--task", "-t"
     if made and not dry_run:
         console.print("next: forge validate (each variant must pass its earlier milestones untouched). Variants "
                       "are generated: keep them out of git, e.g. 'tasks/train/*@*/' in .gitignore")
+
+
+@tasks_app.command("bugfixes")
+def tasks_bugfixes(task: Optional[list[str]] = typer.Option(None, "--task", "-t",
+                                                           help="Only this training task (repeatable)."),
+                   mutant: Optional[list[str]] = typer.Option(None, "--mutant", "-m",
+                                                             help="Only this mutant (repeatable; needs one --task)."),
+                   hint: bool = typer.Option(True, "--hint/--no-hint",
+                                             help="Put the mutant's requirement lines in the bug report."),
+                   project: str = ProjectOpt,
+                   out: Optional[str] = typer.Option(None, help="Where to write them (default: tasks/train)."),
+                   overwrite: bool = typer.Option(False, help="Rewrite bug-fix tasks that already exist."),
+                   dry_run: bool = typer.Option(False, "--dry-run", help="Show what would be written.")):
+    """Make one bug-fix training task per mutant: the finished task with that mistake put back in."""
+    from ..services import load_tasks
+    from ..tasks.bugfixes import make_bugfixes
+    from ..tasks.tools import TaskToolError
+    cfg = get_cfg(project)
+    with user_errors():
+        tasks = load_tasks(cfg, "train", task)
+    if task:
+        missing = sorted(set(task) - {t.id for t in tasks})
+        if missing:
+            fail(f"not training tasks here: {', '.join(missing)} (bug-fix tasks are never made from test tasks)")
+    if mutant and len(task or []) != 1:
+        fail("--mutant needs exactly one --task")
+    sources = [t for t in tasks if t.mutants and t.milestones and not t.generated]
+    if not sources:
+        fail("no training task has forge_milestones and solution/mutants/")
+    target = Path(out).expanduser() if out else cfg.train_dir
+    verb, made = ("would write" if dry_run else "wrote"), 0
+    for source in sources:
+        try:
+            result = make_bugfixes(source, target, hint=hint, mutants=mutant, overwrite=overwrite, dry_run=dry_run)
+        except TaskToolError as exc:
+            console.print(f"[red]skipped[/] {exc}")
+            continue
+        made += len(result.created)
+        for name in result.created:
+            console.print(f"{verb} {target / name}")
+        for name in result.skipped:
+            console.print(f"[yellow]exists[/] {name} (use --overwrite after changing {source.id})")
+        for reason in result.ignored:
+            console.print(f"[dim]not a bug-fix task: {source.id} {reason}[/]")
+    if made and not dry_run:
+        console.print("next: forge validate (the untouched image must fail the broken milestones and pass the "
+                      "ones before them). Bug-fix tasks are generated: keep them out of git, e.g. "
+                      "'tasks/train/*~*/' in .gitignore")
 
 
 @tasks_app.command("stats")
@@ -308,7 +355,7 @@ def tasks_stats(project: str = ProjectOpt, as_json: bool = typer.Option(False, "
 
     for key in ("tasks", "unreadable", "categories", "difficulty", "validation", "network", "needs_gpu",
                 "separate_verifier", "agent_timeout_sec_median", "tiers", "domain_combinations",
-                "with_milestones", "variants", "mutants", "tasks_without_mutants", "milestones_without_mutants"):
+                "with_milestones", "variants", "bugfixes", "mutants", "tasks_without_mutants", "milestones_without_mutants"):
         table.add_row(key.replace("_", " "), fmt(stats["train"][key]), fmt(stats["test"][key]))
     console.print(table)
     for issue in stats["split_issues"]:

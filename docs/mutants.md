@@ -62,5 +62,47 @@ milestones that no mutant targets. Aim for a 100% score and no milestone without
 * **Milestone isolation.** A mutant that fixes everything except one milestone (`solve.sh a c`, then
   `must-fail b`) shows that milestone's tests catch that one gap on their own.
 
-Mutants are never copied into an image: training variants leave `solution/mutants/` out, and the agent
-never sees `/solution`.
+* **Training data.** A mutant of a training task is a realistic bug in a finished project, with tests that
+  catch it: `forge tasks bugfixes` turns it into a debugging task (below).
+
+The agent never sees a mutant or `/solution`: training variants leave `solution/mutants/` out, and a
+bug-fix task's image deletes its one mutant and the solution before the agent starts.
+
+## Bug-fix tasks
+
+`forge tasks bugfixes` makes one training task per mutant of a training task:
+
+```bash
+forge tasks bugfixes                                  # every training task with milestones and mutants
+forge tasks bugfixes --task orders-api --dry-run
+forge tasks bugfixes --task orders-api --mutant stale-cache --no-hint
+```
+
+| task | the agent starts with | it is asked |
+|---|---|---|
+| `orders-api~stale-cache` | the reference solution with the `stale-cache` mutant applied | the original instruction, after a bug report |
+
+* **The image.** The mutant runs as it does in `forge audit` (as the agent user, the solution at
+  `/solution`): while the image is built, or, for a seeded task, when the episode starts, right after the
+  seed command. The mutant and the solution are deleted before the agent starts.
+* **The instruction.** A short bug report, then the original instruction. With `--hint` (the default) the
+  report quotes the mutant's `requirement` lines, as a user would describe the symptom; `--no-hint` leaves
+  the agent to find what broke from the specification and the tests it can run.
+* **Grading.** The original tests and reference solution. `task.toml` gains `forge_bugfix_of`,
+  `forge_mutant` and `forge_broken_milestones` (the mutant's `must-fail`). The milestones before the first
+  broken one already pass when the agent starts (like a variant's), so `forge audit` and the progress
+  metric count only the rest.
+* **Validation.** `forge validate` checks that the untouched image passes the milestones before the bug
+  and fails every broken one. A mutant that breaks an earlier milestone than its header says, or that
+  breaks nothing at build time (it needs a running service), makes the bug-fix task invalid, and it is not
+  trained on.
+
+Only mutants with a `must-fail` header are used: one with only `max-reward` is usually an exploit (writing
+the reward file, editing the tests) or a whole wrong solution, not one bug to find. Bug-fix tasks are made
+only from **training** tasks: a test task's mutants describe its grader. They are generated: keep them out
+of git (`tasks/train/*~*/` in `.gitignore`) and regenerate them with `--overwrite` after changing the task.
+
+Why they help: a training set of a few dozen tasks has a few hundred mutants. Each bug-fix task is short,
+starts from working code, and teaches what the original tasks do not: reading a project, running its
+checks, and finding the one place that is wrong. Mixed with the original tasks and their variants, they
+give GRPO many more groups with a mixed result to learn from.

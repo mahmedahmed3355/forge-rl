@@ -178,6 +178,11 @@ def milestone_checks(task: Task) -> list[Check]:
     if "forge_start_milestone" in meta and task.start_milestone is None:
         checks.append(Check("milestones", FAIL, f"forge_start_milestone {meta['forge_start_milestone']!r} is not "
                                                 "one of forge_milestones"))
+    if "forge_broken_milestones" in meta:
+        raw = meta["forge_broken_milestones"]
+        if not (isinstance(raw, list) and raw and set(raw) <= set(task.milestones)):
+            checks.append(Check("milestones", FAIL, "forge_broken_milestones must be a non-empty list of "
+                                                    "forge_milestones"))
     if "forge_tier" in meta and task.tier not in (1, 2, 3):
         checks.append(Check("metadata", WARN, "forge_tier should be 1, 2 or 3"))
     if "forge_domains" in meta and not task.domains:
@@ -190,9 +195,21 @@ def milestone_checks(task: Task) -> list[Check]:
 
 
 def _nop_milestone_check(task: Task, values: dict[str, float]) -> Check:
-    """Doing nothing must pass no milestone, except those a training variant starts with."""
+    """Doing nothing must pass no milestone, except those a training variant starts with. A bug-fix task's
+    untouched image must pass the milestones before the bug and fail the ones the bug breaks."""
     done = set(task.done_milestones)
     missing = [m for m in task.done_milestones if values.get(m, 0.0) < 1.0 - 1e-9]
+    if task.broken_milestones:
+        mutant = task.metadata.get("forge_mutant", "?")
+        if missing:
+            return Check("nop", FAIL, f"the mutant {mutant} also breaks {', '.join(missing)}: add it to the "
+                                      "mutant's must-fail header, or fix the mutant")
+        intact = [m for m in task.broken_milestones if values.get(m, 0.0) >= 1.0 - 1e-9]
+        if intact:
+            return Check("nop", FAIL, f"the untouched image passes {', '.join(intact)}: the mutant {mutant} did "
+                                      "not break it here (does it need a running service or the seed?)")
+        return Check("nop", PASS, f"the bug breaks {', '.join(task.broken_milestones)}"
+                                  + (f"; {', '.join(task.done_milestones)} still pass" if done else ""))
     leaked = [m for m in task.milestones if m not in done and values.get(m, 0.0) > 0]
     if missing:
         return Check("nop", FAIL, f"this variant starts at {task.start_milestone}, but the untouched image does "
