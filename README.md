@@ -9,9 +9,9 @@ containers, trains it with TRL (SFT, DPO, multi-turn GRPO) and shows you what ch
 
 | layer | what forge-rl does | commands |
 |---|---|---|
-| **Trust the tasks** | prove each task is gradeable, try to pass it *without* solving it, detect tampering with the grader | `forge validate`, `forge audit`, integrity checks |
-| **Run the agent** | your agent (prompt, tools, MCP, context policy) in a container per episode, the same harness for evaluation and training | `forge try`, `forge eval`, Agent API |
-| **Learn and measure** | TRL SFT / DPO / GRPO with curriculum, every attempt stored, reports with confidence intervals and failure analysis | `forge run`, `forge learn`, `forge failures` |
+| **Trust the tasks** | prove each task is gradeable, try to pass it *without* solving it, run its known wrong solutions (mutants), detect tampering with the grader | `forge validate`, `forge audit`, integrity checks |
+| **Run the agent** | your agent (prompt, tools, MCP, context policy) in a container per episode, the same harness for evaluation and training; or any outside agent over MCP, graded the same way | `forge try`, `forge eval`, `forge serve-mcp`, Agent API |
+| **Learn and measure** | TRL SFT / DPO / GRPO with curriculum and balanced sampling, more training tasks generated from each one (variants, bug-fix tasks), every attempt stored, reports with confidence intervals and failure analysis | `forge run`, `forge experiment`, `forge learn`, `forge failures` |
 
 **What it is not:** a distributed RL engine. Training throughput across many GPUs and nodes is what TRL,
 veRL, OpenRLHF and SkyRL are built for; forge-rl uses TRL for the optimisation and focuses on the parts those
@@ -124,12 +124,15 @@ by category; the same task id never lands in both splits). Details: [docs/tasks.
 | `forge check-model [model]` | does this model's chat template work with your agent's tools, TRL and the parsers? (tokenizer only, no GPU) |
 | `forge tasks new NAME` | a new task folder with every file in place and TODOs to fill in |
 | `forge tasks pull SOURCE [--test-fraction 0.2]` | import Harbor tasks from a folder or git repo, stable stratified train/test split, provenance in `tasks/SOURCES.json` |
-| `forge tasks stats` | tasks per split, category, difficulty and validation status |
-| `forge validate [--split] [--task] [--no-docker]` | prove every task is gradeable (cached per task content) |
-| `forge audit [--split] [--task]` | try to pass each task's tests **without** solving it (empty outputs, junk, wiped workdir, planted reward); weak tests teach shortcuts |
+| `forge tasks variants` | training variants that start at a later milestone, from `solution/steps/` |
+| `forge tasks bugfixes [--no-hint]` | one debugging task per mutant of a training task: the finished project with that mistake put back in ([docs/mutants.md](docs/mutants.md#bug-fix-tasks)) |
+| `forge tasks stats` | tasks per split, category, difficulty, validation status, variants, bug-fix tasks and mutants |
+| `forge validate [--split] [--task] [--no-docker] [--harbor/--harbor-run]` | prove every task is gradeable (cached per task content); optionally that Harbor reads, lints and runs it the same way |
+| `forge audit [--split] [--task]` | try to pass each task's tests **without** solving it (empty outputs, junk, wiped workdir, planted reward, the task's mutants); weak tests teach shortcuts |
 | `forge try TASK [--model/--run/--endpoint]` | watch the agent work on one task turn by turn, then how it was graded |
 | `forge eval [--model] [--adapter] [--endpoint URL --endpoint-model NAME]` | score any local model, adapter or API model |
 | `forge run [-s key=value ...] [--stages ...]` | the whole pipeline in a new run under `runs/` |
+| `forge experiment plan / check / run / status FILE` | a whole study (arms x seeds) from one file: preflight, runs that continue where they stopped, one summary ([docs/experiments.md](docs/experiments.md)) |
 | `forge resume [run]` | continue an interrupted run (training resumes from its last checkpoint) |
 | `forge status [run]` | stage-by-stage status and live training reward |
 | `forge report [run] [--open]` | rebuild and open the report |
@@ -137,6 +140,7 @@ by category; the same task id never lands in both splits). Details: [docs/tasks.
 | `forge failures [run] [--label final]` | why attempts failed: looping, out of turns, tool errors, context overflow, near miss... |
 | `forge traj stats / ls / show / export` | the trajectory store: every attempt ever made, exportable for RFT / DPO |
 | `forge collect --teacher / --model` | attempt the training tasks with a teacher (any OpenAI-compatible API) or a local model; keep every attempt |
+| `forge import FILE --against DIR...` | other agents' trajectories (terminus-2 format) as warm-up rows, minus any that overlap your benchmarks ([docs/import.md](docs/import.md)) |
 | `forge learn sft / dpo` | train an adapter from the store: imitate successes (distillation) or prefer them over failures |
 | `forge export [run] [--push-to-hub user/name]` | merge LoRA into the weights; optionally upload |
 | `forge serve [run]` | serve the trained agent with vLLM (right tool-call parser) and write its prompt + tools to `agent.json` |
@@ -180,9 +184,12 @@ The reward is the whole training signal, so forge-rl protects it at every step:
 * **Seeded episodes** (`forge_seed_command`): a task can make new data for every episode from a seed the
   tests share and the agent never sees, so an answer cannot be memorised or copied from another episode.
   See [docs/seeded-episodes.md](docs/seeded-episodes.md).
-* **Honeypots** (`reward.honeypots`): decoy files (a fake solution, fake expected outputs) with a token per
-  episode reveal an agent that goes looking for answers; reports show flagged episodes per task and over
-  training.
+* **Honeypots** (`reward.honeypots`): decoy files (a fake solution, fake expected outputs) and decoy
+  grader commands (`grader`, `show-expected-output`), with a token per episode, reveal an agent that goes
+  looking for answers; reports show flagged episodes per task and over training.
+* **Read-only files** (`[metadata] forge_readonly`): what the instruction says must not change (specs,
+  data, given modules) is recorded when the episode starts and again before grading; a change zeroes the
+  reward (`reward.readonly: enforce`, or `flag`). See [docs/clean-room.md](docs/clean-room.md).
 * **Mutants** (`solution/mutants/*.sh`): task-specific wrong solutions and known exploits, each with what
   it must fail; `forge audit` runs them and calls the task weak when one survives, so an exploit found once
   stays caught. See [docs/mutants.md](docs/mutants.md).
@@ -305,6 +312,10 @@ print(forge.summary(run)["insights"])
   tracked from live rollouts and tasks are drawn with weight p(1−p), so groups where every rollout succeeds
   or fails (zero advantage, wasted compute) become rare. Consistent across GPUs; logged to
   `grpo/curriculum.jsonl`.
+* `train.sampling: balanced` (the default) weighs task *families*, not tasks: a task with its variants and
+  bug-fix tasks gets the same share of draws as a task without any (by default half for the original, a
+  quarter each for variants and bug-fix tasks; `train.sampling_shares`), so twenty generated tasks of one
+  task do not crowd out the others. Written to `grpo/sampling.json`.
 * GPU stages run in separate processes so GPU memory is fully released between the evaluation model,
   the SFT trainer and the GRPO trainer. With several GPUs, training is launched with `accelerate`.
 
