@@ -110,6 +110,8 @@ used, at most two (the shortest) per task.
 | `use_vllm`, `vllm_mode`, `vllm_gpu_memory_utilization` | `true`, `colocate`, `0.35` | Rollout generation. `server` mode needs a vLLM server started separately (`VLLM_SERVER_DEV_MODE=1 vllm serve ...`). |
 | `curriculum` | `uniform` | `learnability`: draw training tasks with weight p(1−p) from live success rates (prior from calibration), so fewer GRPO groups have zero advantage. Logged to `grpo/curriculum.jsonl` and as `curriculum/*` metrics. |
 | `curriculum_min_weight`, `curriculum_decay` | `0.05`, `0.9` | Floor on a task's weight (solved and unsolved tasks are still revisited) and how fast old results fade. |
+| `sampling` | `balanced` | How generated tasks weigh against the tasks they come from. `balanced`: every family (a task with its variants and bug-fix tasks) gets the same share of draws, so 20 bug-fix tasks of one task do not crowd out the others; `uniform`: every task alike. With no generated tasks both are the same. Written to `grpo/sampling.json`; the curriculum multiplies these weights by its own. |
+| `sampling_shares` | `{original: 0.5, variant: 0.25, bugfix: 0.25}` | Inside a family, the share of each kind (split evenly inside a kind); a kind the family lacks gives its share to the others. `bugfix: 0` trains without bug-fix tasks. |
 | `report_to` | `none` | `wandb`, `trackio`, `tensorboard`. |
 | `lora.*` | r 32, alpha 64, dropout 0.05, `all-linear` | Set `lora.enabled: false` for full fine-tuning. |
 | `trl_args` | `{}` | Passed directly to `trl.GRPOConfig` (e.g. `loss_type`, `epsilon`, `warmup_ratio`). |
