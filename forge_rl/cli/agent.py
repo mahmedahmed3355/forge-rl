@@ -303,3 +303,30 @@ def import_cmd(sources: list[str] = typer.Argument(..., help="Files (.jsonl/.jso
         console.print(f"  [red]overlap[/] {task}: {count}")
     console.print(f"[dim]report: {target.with_suffix('.report.json')}; train on it with "
                   f"-s warmup.data={target}[/]")
+
+
+def serve_mcp(project: str = ProjectOpt, overrides: Optional[list[str]] = SetOpt,
+              split: str = typer.Option("test", help="Which tasks to offer: test or train."),
+              task: Optional[list[str]] = typer.Option(None, "--task", "-t", help="Only this task (repeatable)."),
+              name: str = typer.Option("external", help="The agent's name in the record and in results "
+                                                         "(e.g. claude-code)."),
+              max_sessions: int = typer.Option(2, help="Open sessions at once."),
+              max_calls: int = typer.Option(300, help="Tool calls per session (agent.max_turns for forge's own "
+                                                       "agent)."),
+              record: Optional[str] = typer.Option(None, help="Where graded attempts go (default: "
+                                                              ".forge/mcp/<name>.jsonl).")):
+    """Offer the project's tasks over MCP (stdio): any agent works in forge's sandbox and forge grades it."""
+    import sys
+
+    from ..mcp_server import Sessions, serve
+    from ..services import load_tasks
+    if split not in ("test", "train"):
+        fail("--split is test or train")
+    cfg = get_cfg(project, [*(overrides or []), f"agent.max_turns={max_calls}"])
+    with user_errors():
+        tasks = load_tasks(cfg, split, task)
+    if not tasks:
+        fail(f"no {split} tasks" + (f" named {', '.join(task)}" if task else ""))
+    path = Path(record).expanduser() if record else cfg.cache_dir / "mcp" / f"{name}.jsonl"
+    print(f"[forge] serve-mcp: {len(tasks)} {split} task(s) for {name!r}; attempts go to {path}", file=sys.stderr)
+    serve(Sessions(cfg, tasks, name=name, record=path, max_sessions=max_sessions))

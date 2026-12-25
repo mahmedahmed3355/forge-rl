@@ -35,7 +35,7 @@ train = [
 # Fast batched generation for evaluation, calibration and GRPO rollouts.
 # TRL pins the vLLM versions its GRPO trainer is tested with (currently >=0.23,<0.36).
 vllm = ["trl[vllm]>=1.20"]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "mcp>=1.10"]   # mcp: the reference client in the serve-mcp test
 # forge validate --harbor: Harbor's own task model, linter and harness.
 harbor = ["harbor"]
 all = ["terminal-forge-rl[train,vllm,dev]"]

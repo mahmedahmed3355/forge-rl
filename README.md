@@ -140,6 +140,7 @@ by category; the same task id never lands in both splits). Details: [docs/tasks.
 | `forge learn sft / dpo` | train an adapter from the store: imitate successes (distillation) or prefer them over failures |
 | `forge export [run] [--push-to-hub user/name]` | merge LoRA into the weights; optionally upload |
 | `forge serve [run]` | serve the trained agent with vLLM (right tool-call parser) and write its prompt + tools to `agent.json` |
+| `forge serve-mcp` | offer the tasks over MCP: any agent (Claude Code, Cursor...) works in forge's sandbox and forge grades it ([docs/mcp-server.md](docs/mcp-server.md)) |
 | `forge cleanup` | remove containers left behind by a crash |
 
 Any config value can be overridden on the command line: `forge run -s train.max_steps=50 -s model.name=Qwen/Qwen3-4B`.
@@ -336,7 +337,7 @@ whole study in one file and let `forge experiment run` run, continue and summari
 ## Documentation
 
 * [Writing tasks](docs/tasks.md) · [Milestones, variants and splits](docs/milestones.md) · [Clean-room verification](docs/clean-room.md) · [Seeded episodes](docs/seeded-episodes.md) · [Mutants and bug-fix tasks](docs/mutants.md) · [Importing trajectories](docs/import.md) · [Harbor compatibility](docs/harbor-compatibility.md)
-* [Bring your own agent](docs/agents.md) · [Configuration](docs/configuration.md) · [Python API](docs/python-api.md)
+* [Bring your own agent](docs/agents.md) · [Measure any agent over MCP](docs/mcp-server.md) · [Configuration](docs/configuration.md) · [Python API](docs/python-api.md)
 * [Architecture](docs/architecture.md) · [Experiments](docs/experiments.md)
 * [Trajectory store & replay](docs/replay.md)
 * [Google Cloud / AWS](docs/cloud.md) · [Remote Docker host](docs/remote-docker.md) · [Publishing](docs/publishing.md)

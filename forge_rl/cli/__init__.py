@@ -40,6 +40,7 @@ for name, fn in (("init", project.init), ("doctor", project.doctor), ("check-mod
 app.add_typer(agent.learn_app, name="learn")
 app.command("try")(agent.try_cmd)
 app.command("serve")(agent.serve)
+app.command("serve-mcp")(agent.serve_mcp)
 app.add_typer(tasks.tasks_app, name="tasks")
 app.add_typer(traj.traj_app, name="traj")
 app.add_typer(experiment.experiment_app, name="experiment")
