@@ -181,6 +181,12 @@ class TrainConfig:
     curriculum: str = "uniform"
     curriculum_min_weight: float = 0.05   # floor so solved / unsolved tasks are still revisited
     curriculum_decay: float = 0.9         # how fast old results fade (per attempt of a task)
+    # How generated tasks (variants, bug-fix tasks) are weighed against the tasks they come from:
+    # "balanced" gives every family (a task and what forge made from it) the same weight, split between the
+    # kinds by sampling_shares; "uniform" draws every task alike. See forge_rl/train/sampling.py.
+    sampling: str = "balanced"
+    sampling_shares: dict[str, float] = field(default_factory=lambda: {"original": 0.5, "variant": 0.25,
+                                                                       "bugfix": 0.25})
     # Passed straight to trl.GRPOConfig (escape hatch for anything not covered here).
     trl_args: dict[str, Any] = field(default_factory=dict)
 
@@ -425,6 +431,14 @@ def _check(cfg: ForgeConfig) -> None:
         raise ConfigError("agent.context.compact_at must be between 0.1 and 0.98")
     if cfg.train.curriculum not in ("uniform", "learnability"):
         raise ConfigError("train.curriculum must be uniform or learnability")
+    if cfg.train.sampling not in ("uniform", "balanced"):
+        raise ConfigError("train.sampling must be uniform or balanced")
+    shares = cfg.train.sampling_shares
+    if (not isinstance(shares, dict) or set(shares) - {"original", "variant", "bugfix"}
+            or any(not isinstance(v, (int, float)) or isinstance(v, bool) or v < 0 for v in shares.values())
+            or not any(shares.values())):
+        raise ConfigError("train.sampling_shares maps original, variant and bugfix to non-negative numbers, "
+                          "not all 0")
     if cfg.eval.backend not in ("auto", "vllm", "hf", "openai"):
         raise ConfigError("eval.backend must be auto, vllm, hf or openai")
     if cfg.reward.milestones not in ("mean", "gated", "all"):

@@ -147,11 +147,25 @@ def train_grpo(cfg: ForgeConfig, tasks: list[Task], model_path: str, output_dir:
         log("[forge] note: agent.context.compaction applies to evaluation and collected data, not to GRPO "
             "rollouts (TRL keeps the whole conversation); use agent.context.output_budget_chars to keep GRPO "
             "episodes inside max_completion_length")
+    base = None
+    if cfg.train.sampling == "balanced":
+        from .sampling import balanced_weights, describe
+        base = balanced_weights(tasks, cfg.train.sampling_shares)
+        if not any(base.values()):
+            raise ValueError("train.sampling_shares gives every training task weight 0")
+        seen = describe(tasks, base)
+        (output_dir / "sampling.json").write_text(json.dumps({**seen, "weights": base}, indent=1), encoding="utf-8")
+        if len(set(base.values())) > 1:
+            log(f"[forge] sampling: balanced over {seen['families']} task families; tasks {seen['tasks']}, "
+                f"share of draws {seen['share']}")
+        else:
+            base = None                     # every task weighs the same: TRL's shuffle does that already
     curriculum = None
     if cfg.train.curriculum == "learnability":
         from .curriculum import Curriculum
         curriculum = Curriculum([t.id for t in tasks], priors, min_weight=cfg.train.curriculum_min_weight,
-                                decay=cfg.train.curriculum_decay, log_path=output_dir / "curriculum.jsonl")
+                                decay=cfg.train.curriculum_decay, log_path=output_dir / "curriculum.jsonl",
+                                base=base)
     env_class = make_terminal_env({t.id: t for t in tasks}, cfg, images=images,
                                   rollout_log=output_dir / "rollouts.jsonl", agent=agent,
                                   on_result=(lambda task, record: curriculum.record(task.id, record.verifier))
@@ -193,6 +207,11 @@ def train_grpo(cfg: ForgeConfig, tasks: list[Task], model_path: str, output_dir:
         trainer_class = curriculum_trainer_class(trainer_class, curriculum, [str(row["task_id"]) for row in rows])
         callbacks.append(curriculum_callback(curriculum))
         log(f"[forge] curriculum: learnability sampling over {len(tasks)} tasks")
+    elif base is not None:
+        from .curriculum import curriculum_trainer_class
+        from .sampling import StaticWeights
+        trainer_class = curriculum_trainer_class(trainer_class, StaticWeights(base),
+                                                 [str(row["task_id"]) for row in rows])
     trainer = trainer_class(model=model_path, args=args, train_dataset=dataset,
                           environment_factory=env_class, peft_config=peft_config, callbacks=callbacks)
     resume = latest_checkpoint(output_dir)
