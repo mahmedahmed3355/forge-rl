@@ -105,4 +105,6 @@ of git (`tasks/train/*~*/` in `.gitignore`) and regenerate them with `--overwrit
 Why they help: a training set of a few dozen tasks has a few hundred mutants. Each bug-fix task is short,
 starts from working code, and teaches what the original tasks do not: reading a project, running its
 checks, and finding the one place that is wrong. Mixed with the original tasks and their variants, they
-give GRPO many more groups with a mixed result to learn from.
+give GRPO many more groups with a mixed result to learn from. They do not crowd out the originals: with `train.sampling: balanced`
+(the default) every task family gets the same share of draws, and its bug-fix tasks a quarter of it
+(`train.sampling_shares`, see [configuration](configuration.md)).

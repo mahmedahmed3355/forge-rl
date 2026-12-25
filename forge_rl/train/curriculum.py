@@ -32,8 +32,11 @@ except ImportError:  # the curriculum maths works without torch (tests, reports)
 
 class Curriculum:
     def __init__(self, task_ids: list[str], priors: dict[str, float] | None = None, *, prior_strength: float = 2.0,
-                 decay: float = 0.9, min_weight: float = 0.05, log_path: Path | None = None):
+                 decay: float = 0.9, min_weight: float = 0.05, log_path: Path | None = None,
+                 base: dict[str, float] | None = None):
         self.task_ids = list(task_ids)
+        # Fixed weights the learnability weight multiplies (train.sampling: balanced); 1 for every task without.
+        self.base = {t: float((base or {}).get(t, 1.0)) for t in self.task_ids}
         self.prior = {t: min(0.99, max(0.01, (priors or {}).get(t, 0.5))) for t in self.task_ids}
         self.strength = prior_strength
         self.decay = decay
@@ -51,9 +54,12 @@ class Curriculum:
         b = self.strength * (1 - self.prior[task_id]) + self.attempts[task_id] - self.successes[task_id]
         return a / (a + b)
 
-    def weight(self, task_id: str) -> float:
+    def learnability(self, task_id: str) -> float:
         p = self.p(task_id)
         return max(self.min_weight, 4 * p * (1 - p))
+
+    def weight(self, task_id: str) -> float:
+        return self.base[task_id] * self.learnability(task_id)
 
     def weights(self) -> dict[str, float]:
         return {t: self.weight(t) for t in self.task_ids}
@@ -98,9 +104,10 @@ class Curriculum:
 class CurriculumSampler(Sampler):  # type: ignore[misc,valid-type]
     """Drop-in for TRL's RepeatSampler: same output layout (each chosen prompt repeated `mini_repeat_count`
     times, each chunk of `batch_size` prompts repeated `repeat_count` times), but the prompts of each chunk are
-    drawn by curriculum weight instead of a fixed shuffle."""
+    drawn by weight instead of a fixed shuffle. `curriculum` is anything with weights() and min_weight: a
+    Curriculum (weights that change with the results) or sampling.StaticWeights (balanced sampling)."""
 
-    def __init__(self, row_task_ids: list[str], curriculum: Curriculum, *, mini_repeat_count: int, batch_size: int,
+    def __init__(self, row_task_ids: list[str], curriculum: Any, *, mini_repeat_count: int, batch_size: int,
                  repeat_count: int = 1, seed: int = 0):
         self.row_task_ids = row_task_ids
         self.curriculum = curriculum
@@ -147,8 +154,8 @@ class CurriculumSampler(Sampler):  # type: ignore[misc,valid-type]
         return self.num_chunks * self.batch_size * self.mini_repeat_count * self.repeat_count
 
 
-def curriculum_trainer_class(base: type, curriculum: Curriculum, row_task_ids: list[str]) -> type:
-    """GRPO trainer subclass whose train sampler follows the curriculum."""
+def curriculum_trainer_class(base: type, curriculum: Any, row_task_ids: list[str]) -> type:
+    """GRPO trainer subclass whose train sampler draws by the curriculum's (or fixed) weights."""
 
     class CurriculumTrainer(base):  # type: ignore[valid-type,misc]
         def _get_train_sampler(self, dataset: Any = None) -> Any:
